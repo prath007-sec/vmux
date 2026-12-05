@@ -1,0 +1,1981 @@
+import AppKit
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+import UserNotifications
+import VmuxProtocol
+
+enum CommandPaletteMode: Sendable {
+    case allCommands
+    case workspacesOnly
+}
+
+struct PaletteItem: Identifiable {
+    let id: String
+    let title: String
+    let subtitle: String?
+    let shortcut: String?
+    let icon: String
+    let action: @MainActor () -> Void
+}
+
+@MainActor
+@Observable
+final class AppStore {
+    var workspaces: [WorkspaceModel] = []
+    var paneGroups: [UUID: PaneGroupModel] = [:]
+    var surfaces: [UUID: SurfaceModel] = [:]
+    var selectedWorkspaceID: UUID?
+    var notifications: [VmuxNotification] = []
+
+    // Chrome & Layout State
+    var showSidebar: Bool = true
+    var sidebarWidth: CGFloat = VmuxTheme.defaultSidebarWidth
+    var isFullScreen: Bool = false
+
+    // Popovers & Modals (stored on @Observable store so SwiftUI views need zero @State macros)
+    var showNotificationsPopover: Bool = false
+    var showAccountPopover: Bool = false
+    var showCloudPopover: Bool = false
+    var showShortcutsSheet: Bool = false
+    var showCommandPalette: Bool = false
+    var commandPaletteMode: CommandPaletteMode = .allCommands
+    var commandPaletteQuery: String = ""
+    var commandPaletteSelectedIndex: Int = 0
+    var isUpgradeDismissed: Bool = false
+    var isHoveringUpgrade: Bool = false
+
+    // Inline Rename & Hover State
+    var renamingWorkspaceID: UUID?
+    var renameWorkspaceDraft: String = ""
+    var renamingSurfaceID: UUID?
+    var renameSurfaceDraft: String = ""
+    var hoveredWorkspaceID: UUID?
+    var hoveredSurfaceID: UUID?
+
+    // Focus History (powers <- and -> buttons in sidebar header)
+    var focusHistory: [FocusHistoryEntry] = []
+    var focusHistoryIndex: Int = -1
+
+    // Personal Features State
+    var agentCommand: String = "agy"
+    var pinnedFolders: [PinnedFolderItem] = []
+    var dockApps: [DockAppItem] = []
+    var runningBundleIDs: Set<String> = []
+    var snippets: [CommandSnippet] = []
+    var showSnippetsOverlay: Bool = false
+    var snippetSearchQuery: String = ""
+    var newSnippetTitle: String = ""
+    var newSnippetCommand: String = ""
+
+    var showTokenPopover: Bool = false
+    var tokenSummary: AgentTokenSummary = .empty
+    var manualReportedTokens: Int = 0
+    var tokenResetCutoff: Date? = nil
+    var dailyTokensTotal: Int = 0
+    var dailyTokensDate: String = ""
+
+    var activePortToast: PortToast? = nil
+    var systemResources = SystemResourceSnapshot(cpuPercent: 0, memoryUsedGB: 0, memoryTotalGB: 16)
+
+    var focusTimerRemainingSeconds: Int? = nil
+    var focusTimerRunning: Bool = false
+    var showFocusTimerPopover: Bool = false
+
+    var socketStatusText: String = "Starting..."
+
+    @ObservationIgnored
+    let ghosttyConfig = GhosttyUserConfig.load()
+
+    @ObservationIgnored
+    private var terminalControllers: [UUID: TerminalPaneController] = [:]
+
+    @ObservationIgnored
+    private var browserControllers: [UUID: BrowserPaneController] = [:]
+
+    @ObservationIgnored
+    private var telemetryTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var focusTimerTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var portToastDismissTask: Task<Void, Never>?
+
+    @ObservationIgnored
+    private var initializedPortBaseline: Set<UUID> = []
+
+    @ObservationIgnored
+    private var lastPersistenceSaveDate: Date = .distantPast
+
+    @ObservationIgnored
+    private var socketServer: VmuxSocketServer?
+
+    @ObservationIgnored
+    private var isNavigatingHistory = false
+
+    @ObservationIgnored
+    private var nextWorkspaceNum = 1
+
+    @ObservationIgnored
+    private var nextPaneNum = 1
+
+    @ObservationIgnored
+    private var nextSurfaceNum = 1
+
+    init() {
+        setupNotificationsIfBundled()
+        dailyTokensDate = Self.todayDateString()
+        if !loadPersistedState() {
+            setupDefaultsForFreshLaunch()
+            _ = createWorkspace(customName: nil, cwd: NSHomeDirectory(), select: true)
+        }
+        refreshRunningApps()
+        startTelemetryLoop()
+        startFocusTimerLoop()
+        startSocketServer()
+    }
+
+    // MARK: - Computed Selections
+
+    var selectedWorkspace: WorkspaceModel? {
+        guard let id = selectedWorkspaceID else { return workspaces.first }
+        return workspaces.first(where: { $0.id == id }) ?? workspaces.first
+    }
+
+    var focusedPaneGroup: PaneGroupModel? {
+        guard let ws = selectedWorkspace else { return nil }
+        return paneGroups[ws.focusedPaneID]
+    }
+
+    var focusedSurface: SurfaceModel? {
+        guard let pg = focusedPaneGroup else { return nil }
+        return surfaces[pg.selectedSurfaceID]
+    }
+
+    var totalUnreadCount: Int {
+        notifications.filter { !$0.isRead }.count
+    }
+
+    var canNavigateBack: Bool {
+        focusHistoryIndex > 0
+    }
+
+    var canNavigateForward: Bool {
+        focusHistoryIndex >= 0 && focusHistoryIndex < focusHistory.count - 1
+    }
+
+    // MARK: - Controller Accessors
+
+    func terminalController(for surfaceID: UUID) -> TerminalPaneController? {
+        terminalControllers[surfaceID]
+    }
+
+    func browserController(for surfaceID: UUID) -> BrowserPaneController? {
+        browserControllers[surfaceID]
+    }
+
+    // MARK: - Workspace Lifecycle
+
+    @discardableResult
+    func createWorkspace(
+        customName: String? = nil,
+        cwd: String? = nil,
+        command: String? = nil,
+        select: Bool = true
+    ) -> WorkspaceModel {
+        let wsNum = nextWorkspaceNum; nextWorkspaceNum += 1
+        let paneNum = nextPaneNum; nextPaneNum += 1
+        let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+
+        let resolvedCWD = cwd ?? NSHomeDirectory()
+        let workspaceID = UUID()
+        let paneID = UUID()
+
+        let surface = SurfaceModel(
+            shortNumber: surfNum,
+            kind: .terminal,
+            cwd: resolvedCWD,
+            customCommand: command
+        )
+        surfaces[surface.id] = surface
+
+        let paneGroup = PaneGroupModel(
+            id: paneID,
+            shortNumber: paneNum,
+            initialSurfaceID: surface.id
+        )
+        paneGroups[paneID] = paneGroup
+
+        let cleanName = (customName?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 }
+        let workspace = WorkspaceModel(
+            id: workspaceID,
+            shortNumber: wsNum,
+            customName: cleanName,
+            initialPaneID: paneID
+        )
+
+        createTerminalController(for: surface, paneID: paneID, workspaceID: workspaceID)
+        workspaces.append(workspace)
+
+        if select {
+            selectedWorkspaceID = workspaceID
+            recordFocusHistory(workspaceID: workspaceID, paneID: paneID, surfaceID: surface.id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.terminalControllers[surface.id]?.focus()
+            }
+        }
+
+        return workspace
+    }
+
+    func createWorkspaceChoosingFolder() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = "New Workspace"
+        if panel.runModal() == .OK, let url = panel.url {
+            _ = createWorkspace(customName: nil, cwd: url.path, select: true)
+        }
+    }
+
+    func selectWorkspace(_ id: UUID) {
+        guard let ws = workspaces.first(where: { $0.id == id }) else { return }
+        selectedWorkspaceID = ws.id
+        if let pg = paneGroups[ws.focusedPaneID] {
+            clearAttention(forSurfaceID: pg.selectedSurfaceID)
+            recordFocusHistory(workspaceID: ws.id, paneID: pg.id, surfaceID: pg.selectedSurfaceID)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                self?.focusNativeView(forSurfaceID: pg.selectedSurfaceID)
+            }
+        }
+    }
+
+    func selectWorkspace(at index: Int) {
+        guard index >= 0 && index < workspaces.count else { return }
+        selectWorkspace(workspaces[index].id)
+    }
+
+    func startRenamingSelectedWorkspace() {
+        guard let ws = selectedWorkspace else { return }
+        renamingWorkspaceID = ws.id
+        renameWorkspaceDraft = workspaceDisplayTitle(ws)
+    }
+
+    func commitWorkspaceRename(_ id: UUID) {
+        let trimmed = renameWorkspaceDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let ws = workspaces.first(where: { $0.id == id }) {
+            ws.customName = trimmed.isEmpty ? nil : trimmed
+        }
+        renamingWorkspaceID = nil
+    }
+
+    func toggleMarkSelectedWorkspaceDone() {
+        guard let ws = selectedWorkspace else { return }
+        ws.isMarkedDone.toggle()
+    }
+
+    func closeWorkspace(_ id: UUID) {
+        guard let idx = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        let ws = workspaces[idx]
+
+        for pid in ws.paneIDs {
+            if let pg = paneGroups.removeValue(forKey: pid) {
+                for sid in pg.surfaceIDs {
+                    destroySurfaceResources(sid)
+                }
+            }
+        }
+        notifications.removeAll { $0.workspaceID == id }
+        focusHistory.removeAll { $0.workspaceID == id }
+        focusHistoryIndex = min(focusHistoryIndex, focusHistory.count - 1)
+        workspaces.remove(at: idx)
+
+        if workspaces.isEmpty {
+            _ = createWorkspace(cwd: NSHomeDirectory(), select: true)
+        } else if selectedWorkspaceID == id {
+            let nextIdx = min(idx, workspaces.count - 1)
+            selectWorkspace(workspaces[nextIdx].id)
+        }
+    }
+
+    // MARK: - Surfaces (Tabs inside a Pane)
+
+    @discardableResult
+    func addSurface(
+        in workspaceID: UUID? = nil,
+        paneID: UUID? = nil,
+        kind: SurfaceKind = .terminal,
+        url: String? = nil,
+        command: String? = nil,
+        select: Bool = true
+    ) -> SurfaceModel? {
+        guard let ws = workspaceID.flatMap({ id in workspaces.first(where: { $0.id == id }) }) ?? selectedWorkspace else {
+            return nil
+        }
+        let targetPaneID = paneID ?? ws.focusedPaneID
+        guard let pg = paneGroups[targetPaneID] else { return nil }
+
+        let baseCWD = surfaces[pg.selectedSurfaceID]?.cwd ?? NSHomeDirectory()
+        let resolvedURL = url ?? detectedDefaultBrowserURL(for: ws)
+        let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+
+        let surface = SurfaceModel(
+            shortNumber: surfNum,
+            kind: kind,
+            cwd: baseCWD,
+            urlString: resolvedURL,
+            customCommand: command
+        )
+        surfaces[surface.id] = surface
+        pg.surfaceIDs.append(surface.id)
+
+        switch kind {
+        case .terminal:
+            createTerminalController(for: surface, paneID: pg.id, workspaceID: ws.id)
+        case .browser:
+            createBrowserController(for: surface, paneID: pg.id, workspaceID: ws.id)
+        }
+
+        if select {
+            pg.selectedSurfaceID = surface.id
+            ws.focusedPaneID = pg.id
+            selectedWorkspaceID = ws.id
+            recordFocusHistory(workspaceID: ws.id, paneID: pg.id, surfaceID: surface.id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                self?.focusNativeView(forSurfaceID: surface.id)
+            }
+        }
+        return surface
+    }
+
+    func selectSurface(_ surfaceID: UUID, in paneID: UUID, workspaceID: UUID) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }),
+              let pg = paneGroups[paneID],
+              pg.surfaceIDs.contains(surfaceID) else { return }
+        selectedWorkspaceID = workspaceID
+        ws.focusedPaneID = paneID
+        pg.selectedSurfaceID = surfaceID
+        clearAttention(forSurfaceID: surfaceID)
+        recordFocusHistory(workspaceID: workspaceID, paneID: paneID, surfaceID: surfaceID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.02) { [weak self] in
+            self?.focusNativeView(forSurfaceID: surfaceID)
+        }
+    }
+
+    func cycleSurfaceInFocusedPane(delta: Int) {
+        guard let ws = selectedWorkspace,
+              let pg = paneGroups[ws.focusedPaneID],
+              pg.surfaceIDs.count > 1,
+              let idx = pg.surfaceIDs.firstIndex(of: pg.selectedSurfaceID) else { return }
+        let nextIdx = (idx + delta + pg.surfaceIDs.count) % pg.surfaceIDs.count
+        selectSurface(pg.surfaceIDs[nextIdx], in: pg.id, workspaceID: ws.id)
+    }
+
+    func startRenamingFocusedSurface() {
+        guard let surf = focusedSurface else { return }
+        renamingSurfaceID = surf.id
+        renameSurfaceDraft = surf.displayTitle
+    }
+
+    func commitSurfaceRename(_ id: UUID) {
+        let trimmed = renameSurfaceDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        if let surf = surfaces[id] {
+            surf.customTitle = trimmed.isEmpty ? nil : trimmed
+        }
+        renamingSurfaceID = nil
+    }
+
+    func closeFocusedSurface() {
+        guard let ws = selectedWorkspace,
+              let pg = paneGroups[ws.focusedPaneID] else { return }
+        closeSurface(pg.selectedSurfaceID, in: pg.id, workspaceID: ws.id)
+    }
+
+    func closeSurface(_ surfaceID: UUID, in paneID: UUID, workspaceID: UUID) {
+        guard workspaces.contains(where: { $0.id == workspaceID }),
+              let pg = paneGroups[paneID],
+              let idx = pg.surfaceIDs.firstIndex(of: surfaceID) else { return }
+
+        if pg.surfaceIDs.count == 1 {
+            closePane(paneID, in: workspaceID)
+            return
+        }
+
+        pg.surfaceIDs.remove(at: idx)
+        if pg.selectedSurfaceID == surfaceID {
+            let nextIdx = min(idx, pg.surfaceIDs.count - 1)
+            pg.selectedSurfaceID = pg.surfaceIDs[nextIdx]
+        }
+        destroySurfaceResources(surfaceID)
+        focusNativeView(forSurfaceID: pg.selectedSurfaceID)
+    }
+
+    // MARK: - Split Panes
+
+    @discardableResult
+    func splitFocusedPane(
+        direction: SplitDirection,
+        kind: SurfaceKind = .terminal,
+        url: String? = nil,
+        command: String? = nil
+    ) -> SurfaceModel? {
+        guard let ws = selectedWorkspace else { return nil }
+        return splitPane(
+            workspaceID: ws.id,
+            targetPaneID: ws.focusedPaneID,
+            direction: direction,
+            kind: kind,
+            url: url,
+            command: command
+        )
+    }
+
+    @discardableResult
+    func splitPane(
+        workspaceID: UUID,
+        targetPaneID: UUID,
+        direction: SplitDirection,
+        kind: SurfaceKind = .terminal,
+        url: String? = nil,
+        command: String? = nil
+    ) -> SurfaceModel? {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return nil }
+        let baseCWD: String
+        if let targetPG = paneGroups[targetPaneID],
+           let activeSurf = surfaces[targetPG.selectedSurfaceID] {
+            baseCWD = activeSurf.cwd
+        } else {
+            baseCWD = NSHomeDirectory()
+        }
+
+        let resolvedURL = url ?? detectedDefaultBrowserURL(for: ws)
+        let paneNum = nextPaneNum; nextPaneNum += 1
+        let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+
+        let newSurface = SurfaceModel(
+            shortNumber: surfNum,
+            kind: kind,
+            cwd: baseCWD,
+            urlString: resolvedURL,
+            customCommand: command
+        )
+        surfaces[newSurface.id] = newSurface
+
+        let newPane = PaneGroupModel(
+            shortNumber: paneNum,
+            initialSurfaceID: newSurface.id
+        )
+        paneGroups[newPane.id] = newPane
+
+        switch kind {
+        case .terminal:
+            createTerminalController(for: newSurface, paneID: newPane.id, workspaceID: workspaceID)
+        case .browser:
+            createBrowserController(for: newSurface, paneID: newPane.id, workspaceID: workspaceID)
+        }
+
+        ws.zoomedPaneID = nil
+        ws.root = ws.root.splitting(targetPaneID: targetPaneID, newPaneID: newPane.id, direction: direction)
+        ws.focusedPaneID = newPane.id
+        selectedWorkspaceID = ws.id
+        recordFocusHistory(workspaceID: ws.id, paneID: newPane.id, surfaceID: newSurface.id)
+
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+            self?.focusNativeView(forSurfaceID: newSurface.id)
+        }
+        return newSurface
+    }
+
+    func openBrowserInSplit(url: String? = nil) {
+        guard let ws = selectedWorkspace else { return }
+        // If there is already a browser surface visible in any pane, focus/navigate it
+        for pid in ws.paneIDs {
+            if let pg = paneGroups[pid],
+               let bSurfID = pg.surfaceIDs.first(where: { surfaces[$0]?.kind == .browser }) {
+                selectSurface(bSurfID, in: pid, workspaceID: ws.id)
+                if let url, !url.isEmpty {
+                    browserControllers[bSurfID]?.navigate(to: url)
+                }
+                return
+            }
+        }
+        _ = splitFocusedPane(direction: .horizontal, kind: .browser, url: url)
+    }
+
+    func focusAddressBarIfBrowser() {
+        guard let surf = focusedSurface, surf.kind == .browser else { return }
+        browserControllers[surf.id]?.focusAddressBar()
+    }
+
+    func closePane(_ paneID: UUID, in workspaceID: UUID) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }),
+              ws.root.contains(paneID: paneID) else { return }
+
+        if ws.paneIDs.count == 1 {
+            closeWorkspace(workspaceID)
+            return
+        }
+
+        let allIDs = ws.paneIDs
+        let fallbackPane = allIDs.first(where: { $0 != paneID })
+        if let newRoot = ws.root.removing(targetPaneID: paneID) {
+            ws.root = newRoot
+            if ws.zoomedPaneID == paneID {
+                ws.zoomedPaneID = nil
+            }
+            if ws.focusedPaneID == paneID, let next = fallbackPane ?? newRoot.allPaneIDs.first {
+                ws.focusedPaneID = next
+            }
+            if let removedPG = paneGroups.removeValue(forKey: paneID) {
+                for sid in removedPG.surfaceIDs {
+                    destroySurfaceResources(sid)
+                }
+            }
+            if let activePG = paneGroups[ws.focusedPaneID] {
+                focusNativeView(forSurfaceID: activePG.selectedSurfaceID)
+            }
+        }
+    }
+
+    func focusPane(_ paneID: UUID, in workspaceID: UUID) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }),
+              let pg = paneGroups[paneID] else { return }
+        selectedWorkspaceID = workspaceID
+        ws.focusedPaneID = paneID
+        clearAttention(forSurfaceID: pg.selectedSurfaceID)
+        recordFocusHistory(workspaceID: workspaceID, paneID: paneID, surfaceID: pg.selectedSurfaceID)
+        focusNativeView(forSurfaceID: pg.selectedSurfaceID)
+    }
+
+    func moveFocusDirectionally(_ direction: NavigationDirection) {
+        guard let ws = selectedWorkspace,
+              let target = ws.root.neighbor(of: ws.focusedPaneID, direction: direction) else { return }
+        focusPane(target, in: ws.id)
+    }
+
+    func resizeFocusedSplit(axis: SplitDirection, delta: CGFloat) {
+        guard let ws = selectedWorkspace else { return }
+        ws.root = ws.root.nudgingRatio(containing: ws.focusedPaneID, axis: axis, delta: delta)
+    }
+
+    func toggleZoomFocusedPane() {
+        guard let ws = selectedWorkspace else { return }
+        if ws.zoomedPaneID == ws.focusedPaneID {
+            ws.zoomedPaneID = nil
+        } else {
+            ws.zoomedPaneID = ws.focusedPaneID
+        }
+    }
+
+    func updateSplitRatio(workspaceID: UUID, splitID: UUID, ratio: CGFloat) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return }
+        ws.root = ws.root.updatingRatio(splitID: splitID, ratio: ratio)
+    }
+
+    // MARK: - Focus History (<- and -> in Sidebar Header)
+
+    private func recordFocusHistory(workspaceID: UUID, paneID: UUID, surfaceID: UUID) {
+        guard !isNavigatingHistory else { return }
+        let entry = FocusHistoryEntry(workspaceID: workspaceID, paneID: paneID, surfaceID: surfaceID)
+        if focusHistoryIndex >= 0 && focusHistoryIndex < focusHistory.count && focusHistory[focusHistoryIndex] == entry {
+            return
+        }
+        if focusHistoryIndex < focusHistory.count - 1 {
+            focusHistory.removeSubrange((focusHistoryIndex + 1)..<focusHistory.count)
+        }
+        focusHistory.append(entry)
+        if focusHistory.count > 60 {
+            focusHistory.removeFirst()
+        }
+        focusHistoryIndex = focusHistory.count - 1
+    }
+
+    func navigateBack() {
+        guard canNavigateBack else {
+            NSSound.beep()
+            return
+        }
+        isNavigatingHistory = true
+        defer { isNavigatingHistory = false }
+        focusHistoryIndex -= 1
+        applyHistoryEntry(focusHistory[focusHistoryIndex])
+    }
+
+    func navigateForward() {
+        guard canNavigateForward else {
+            NSSound.beep()
+            return
+        }
+        isNavigatingHistory = true
+        defer { isNavigatingHistory = false }
+        focusHistoryIndex += 1
+        applyHistoryEntry(focusHistory[focusHistoryIndex])
+    }
+
+    private func applyHistoryEntry(_ entry: FocusHistoryEntry) {
+        guard workspaces.contains(where: { $0.id == entry.workspaceID }),
+              let pg = paneGroups[entry.paneID] else { return }
+        let targetSurface = pg.surfaceIDs.contains(entry.surfaceID) ? entry.surfaceID : pg.selectedSurfaceID
+        selectSurface(targetSurface, in: entry.paneID, workspaceID: entry.workspaceID)
+    }
+
+    // MARK: - Command Palette
+
+    func openCommandPalette(mode: CommandPaletteMode) {
+        commandPaletteMode = mode
+        commandPaletteQuery = ""
+        commandPaletteSelectedIndex = 0
+        showCommandPalette = true
+    }
+
+    func paletteItems() -> [PaletteItem] {
+        var items: [PaletteItem] = []
+
+        // Workspaces first
+        for (idx, ws) in workspaces.enumerated() {
+            let title = workspaceDisplayTitle(ws)
+            let sub = workspaceSubtitle(ws)
+            items.append(PaletteItem(
+                id: "ws-\(ws.id.uuidString)",
+                title: "Switch to Workspace: \(title)",
+                subtitle: sub,
+                shortcut: idx < 8 ? "⌘\(idx + 1)" : nil,
+                icon: "rectangle.stack",
+                action: { [weak self] in self?.selectWorkspace(ws.id) }
+            ))
+        }
+
+        if commandPaletteMode == .allCommands {
+            let cmds: [PaletteItem] = [
+                PaletteItem(id: "new-ws", title: "New Workspace", subtitle: "Create a new workspace", shortcut: "⌘N", icon: "plus.rectangle", action: { [weak self] in _ = self?.createWorkspace() }),
+                PaletteItem(id: "new-ws-dir", title: "New Workspace in Folder…", subtitle: "Pick a working directory", shortcut: nil, icon: "folder.badge.plus", action: { [weak self] in self?.createWorkspaceChoosingFolder() }),
+                PaletteItem(id: "launch-gemini-tab", title: "New Gemini (agy) Tab", subtitle: "Launch \(agentCommand) in focused pane", shortcut: "⇧⌘G", icon: "sparkles", action: { [weak self] in self?.launchGeminiInCurrentPane() }),
+                PaletteItem(id: "new-gemini-ws", title: "New Gemini (agy) Workspace", subtitle: "Open workspace running \(agentCommand)", shortcut: nil, icon: "sparkles.rectangle.stack", action: { [weak self] in self?.createGeminiWorkspace() }),
+                PaletteItem(id: "snippets", title: "Saved Snippets & Commands", subtitle: "Run or save frequent terminal commands", shortcut: "⇧⌘K", icon: "text.badge.star", action: { [weak self] in
+                    self?.snippetSearchQuery = ""
+                    self?.showSnippetsOverlay = true
+                }),
+                PaletteItem(id: "pin-folder", title: "Pin Current Folder", subtitle: "Pin active workspace directory to sidebar", shortcut: nil, icon: "pin", action: { [weak self] in self?.pinCurrentWorkspaceFolder() }),
+                PaletteItem(id: "add-dock-app", title: "Add App to Sidebar Launcher…", subtitle: "Pin a macOS application icon to sidebar", shortcut: nil, icon: "square.grid.2x2", action: { [weak self] in self?.addDockAppViaPicker() }),
+                PaletteItem(id: "new-term-tab", title: "New Terminal Tab", subtitle: "Add terminal surface to focused pane", shortcut: "⌘T", icon: "apple.terminal", action: { [weak self] in _ = self?.addSurface(kind: .terminal) }),
+                PaletteItem(id: "new-web-tab", title: "New Browser Tab", subtitle: "Add browser surface to focused pane", shortcut: nil, icon: "globe", action: { [weak self] in _ = self?.addSurface(kind: .browser) }),
+                PaletteItem(id: "split-right", title: "Split Right", subtitle: "Split focused pane horizontally", shortcut: "⌘D", icon: "rectangle.split.2x1", action: { [weak self] in _ = self?.splitFocusedPane(direction: .horizontal) }),
+                PaletteItem(id: "split-down", title: "Split Down", subtitle: "Split focused pane vertically", shortcut: "⇧⌘D", icon: "rectangle.split.1x2", action: { [weak self] in _ = self?.splitFocusedPane(direction: .vertical) }),
+                PaletteItem(id: "open-browser-split", title: "Open Browser in Split", subtitle: "Split right with embedded browser", shortcut: "⇧⌘L", icon: "globe", action: { [weak self] in self?.openBrowserInSplit() }),
+                PaletteItem(id: "toggle-sidebar", title: "Toggle Left Sidebar", subtitle: "Show or hide workspaces sidebar", shortcut: "⌘B", icon: "sidebar.left", action: { [weak self] in self?.showSidebar.toggle() }),
+                PaletteItem(id: "jump-unread", title: "Jump to Latest Unread", subtitle: "Focus most recent ringing agent pane", shortcut: "⇧⌘U", icon: "bell.badge", action: { [weak self] in self?.jumpToLatestUnreadNotification() }),
+                PaletteItem(id: "rename-ws", title: "Rename Workspace", subtitle: "Set custom name on active workspace", shortcut: "⇧⌘R", icon: "pencil", action: { [weak self] in self?.startRenamingSelectedWorkspace() }),
+                PaletteItem(id: "rename-tab", title: "Rename Tab", subtitle: "Set custom name on active surface", shortcut: "⌘R", icon: "character.cursor.ibeam", action: { [weak self] in self?.startRenamingFocusedSurface() }),
+                PaletteItem(id: "mark-done", title: "Toggle Workspace Done", subtitle: "Mark or unmark workspace completed", shortcut: "⌘;", icon: "checkmark.circle", action: { [weak self] in self?.toggleMarkSelectedWorkspaceDone() }),
+                PaletteItem(id: "zoom-pane", title: "Toggle Pane Zoom", subtitle: "Maximize or restore focused split pane", shortcut: "⇧⌘↩", icon: "arrow.up.left.and.arrow.down.right", action: { [weak self] in self?.toggleZoomFocusedPane() }),
+                PaletteItem(id: "clear-notifs", title: "Mark All Notifications Read", subtitle: "Clear all rings and badges", shortcut: nil, icon: "bell.slash", action: { [weak self] in self?.clearAllNotifications() }),
+                PaletteItem(id: "shortcuts-help", title: "Keyboard Shortcuts Reference", subtitle: "View all vmux shortcuts", shortcut: nil, icon: "keyboard", action: { [weak self] in self?.showShortcutsSheet = true })
+            ]
+            items.append(contentsOf: cmds)
+        }
+
+        let q = commandPaletteQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return items }
+        return items.filter {
+            $0.title.lowercased().contains(q) || ($0.subtitle?.lowercased().contains(q) == true)
+        }
+    }
+
+    // MARK: - Notifications
+
+    func triggerNotification(
+        workspaceID: UUID,
+        paneID: UUID,
+        surfaceID: UUID,
+        title: String,
+        body: String,
+        source: String
+    ) {
+        let isFocusedNow = (selectedWorkspaceID == workspaceID)
+            && (selectedWorkspace?.focusedPaneID == paneID)
+            && (paneGroups[paneID]?.selectedSurfaceID == surfaceID)
+            && NSApp.isActive
+
+        if let surf = surfaces[surfaceID] {
+            surf.needsAttention = !isFocusedNow || source == "cli"
+            surf.attentionReason = body.isEmpty ? title : body
+        }
+
+        let item = VmuxNotification(
+            workspaceID: workspaceID,
+            paneID: paneID,
+            surfaceID: surfaceID,
+            title: title,
+            body: body,
+            isRead: isFocusedNow && source != "cli",
+            source: source
+        )
+        notifications.insert(item, at: 0)
+        if notifications.count > 100 {
+            notifications.removeLast(notifications.count - 100)
+        }
+
+        if !NSApp.isActive {
+            NSApp.requestUserAttention(.informationalRequest)
+        }
+        postSystemNotificationIfAvailable(title: title, body: body)
+    }
+
+    func toggleUnreadOnFocusedSurface() {
+        guard let ws = selectedWorkspace,
+              let pg = paneGroups[ws.focusedPaneID],
+              let surf = surfaces[pg.selectedSurfaceID] else { return }
+        if surf.needsAttention {
+            clearAttention(forSurfaceID: surf.id)
+        } else {
+            surf.needsAttention = true
+            surf.attentionReason = "Marked unread"
+            notifications.insert(VmuxNotification(
+                workspaceID: ws.id,
+                paneID: pg.id,
+                surfaceID: surf.id,
+                title: workspaceDisplayTitle(ws),
+                body: "Marked unread",
+                isRead: false,
+                source: "manual"
+            ), at: 0)
+        }
+    }
+
+    func clearAttention(forSurfaceID surfaceID: UUID) {
+        surfaces[surfaceID]?.needsAttention = false
+        surfaces[surfaceID]?.attentionReason = nil
+        for i in notifications.indices where notifications[i].surfaceID == surfaceID {
+            notifications[i].isRead = true
+        }
+    }
+
+    func jumpToNotification(_ item: VmuxNotification) {
+        selectSurface(item.surfaceID, in: item.paneID, workspaceID: item.workspaceID)
+        showNotificationsPopover = false
+    }
+
+    func jumpToLatestUnreadNotification() {
+        if let latest = notifications.first(where: { !$0.isRead }) {
+            jumpToNotification(latest)
+        }
+    }
+
+    func clearAllNotifications() {
+        for surf in surfaces.values {
+            surf.needsAttention = false
+            surf.attentionReason = nil
+        }
+        for i in notifications.indices {
+            notifications[i].isRead = true
+        }
+    }
+
+    // MARK: - Workspace Display Helpers (Matching Screenshot!)
+
+    func primarySurface(for workspace: WorkspaceModel) -> SurfaceModel? {
+        if let pg = paneGroups[workspace.focusedPaneID],
+           let surf = surfaces[pg.selectedSurfaceID] {
+            return surf
+        }
+        for pid in workspace.paneIDs {
+            if let pg = paneGroups[pid], let sid = pg.surfaceIDs.first, let s = surfaces[sid] {
+                return s
+            }
+        }
+        return nil
+    }
+
+    /// Defaults to `~` or the active directory folder name unless manually renamed — matching screenshot!
+    func workspaceDisplayTitle(_ workspace: WorkspaceModel) -> String {
+        if let custom = workspace.customName, !custom.isEmpty {
+            return custom
+        }
+        return primarySurface(for: workspace)?.displayTitle ?? "~"
+    }
+
+    /// Second line in the sidebar card: `~` (plus git branch / ports / notification when active)
+    func workspaceSubtitle(_ workspace: WorkspaceModel) -> String {
+        if let unread = notifications.first(where: { $0.workspaceID == workspace.id && !$0.isRead }) {
+            return unread.body.isEmpty ? unread.title : unread.body
+        }
+        guard let primary = primarySurface(for: workspace) else { return "~" }
+        var parts: [String] = [primary.shortCWD]
+        if let branch = primary.gitBranch {
+            parts.append(branch + (primary.gitDirty ? "*" : ""))
+        }
+        let ports = listeningPorts(for: workspace)
+        if !ports.isEmpty {
+            parts.append(ports.prefix(2).map { ":\($0)" }.joined(separator: " "))
+        }
+        return parts.joined(separator: " · ")
+    }
+
+    func listeningPorts(for workspace: WorkspaceModel) -> [Int] {
+        var all: Set<Int> = []
+        for pid in workspace.paneIDs {
+            if let pg = paneGroups[pid] {
+                for sid in pg.surfaceIDs {
+                    if let ports = surfaces[sid]?.listeningPorts {
+                        all.formUnion(ports)
+                    }
+                }
+            }
+        }
+        return all.sorted()
+    }
+
+    func unreadCount(for workspace: WorkspaceModel) -> Int {
+        notifications.filter { $0.workspaceID == workspace.id && !$0.isRead }.count
+    }
+
+    func paneNeedsAttention(_ paneGroup: PaneGroupModel) -> Bool {
+        paneGroup.surfaceIDs.contains { surfaces[$0]?.needsAttention == true }
+    }
+
+    func workspaceNeedsAttention(_ workspace: WorkspaceModel) -> Bool {
+        workspace.paneIDs.contains { pid in
+            guard let pg = paneGroups[pid] else { return false }
+            return paneNeedsAttention(pg)
+        }
+    }
+
+    private func detectedDefaultBrowserURL(for workspace: WorkspaceModel) -> String {
+        if let port = listeningPorts(for: workspace).first {
+            return "http://localhost:\(port)"
+        }
+        return "https://www.google.com"
+    }
+
+    // MARK: - Controller Creation & Cleanup
+
+    private func focusNativeView(forSurfaceID surfaceID: UUID) {
+        if let term = terminalControllers[surfaceID] {
+            term.focus()
+        } else if let browser = browserControllers[surfaceID] {
+            browser.webView.window?.makeFirstResponder(browser.webView)
+        }
+    }
+
+    private func createTerminalController(for surface: SurfaceModel, paneID: UUID, workspaceID: UUID) {
+        let controller = TerminalPaneController(
+            surfaceID: surface.id,
+            paneID: paneID,
+            workspaceID: workspaceID,
+            initialCWD: surface.cwd,
+            ghosttyConfig: ghosttyConfig,
+            customCommand: surface.customCommand
+        )
+        controller.onTitleChange = { [weak self] title in
+            self?.surfaces[surface.id]?.terminalTitle = title
+        }
+        controller.onDirectoryChange = { [weak self] dir in
+            self?.surfaces[surface.id]?.cwd = dir
+        }
+        controller.onNotification = { [weak self] title, body, source in
+            guard let self else { return }
+            let resolvedPaneID = self.findPaneID(forSurfaceID: surface.id, in: workspaceID) ?? paneID
+            self.triggerNotification(
+                workspaceID: workspaceID,
+                paneID: resolvedPaneID,
+                surfaceID: surface.id,
+                title: title,
+                body: body,
+                source: source
+            )
+        }
+        controller.onProcessExit = { [weak self] _ in
+            self?.surfaces[surface.id]?.isProcessRunning = false
+        }
+        controller.onFocusRequest = { [weak self] in
+            guard let self else { return }
+            if let pid = self.findPaneID(forSurfaceID: surface.id, in: workspaceID) {
+                self.selectSurface(surface.id, in: pid, workspaceID: workspaceID)
+            }
+        }
+        terminalControllers[surface.id] = controller
+    }
+
+    private func createBrowserController(for surface: SurfaceModel, paneID: UUID, workspaceID: UUID) {
+        let controller = BrowserPaneController(surfaceID: surface.id, initialURL: surface.urlString)
+        controller.onMetadataChange = { [weak self] url, title in
+            self?.surfaces[surface.id]?.urlString = url
+            self?.surfaces[surface.id]?.pageTitle = title
+        }
+        controller.onFocusRequest = { [weak self] in
+            guard let self else { return }
+            if let pid = self.findPaneID(forSurfaceID: surface.id, in: workspaceID) {
+                self.selectSurface(surface.id, in: pid, workspaceID: workspaceID)
+            }
+        }
+        browserControllers[surface.id] = controller
+    }
+
+    private func findPaneID(forSurfaceID surfaceID: UUID, in workspaceID: UUID) -> UUID? {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return nil }
+        return ws.paneIDs.first { paneGroups[$0]?.surfaceIDs.contains(surfaceID) == true }
+    }
+
+    private func destroySurfaceResources(_ surfaceID: UUID) {
+        if let term = terminalControllers.removeValue(forKey: surfaceID) {
+            term.terminate()
+        }
+        browserControllers.removeValue(forKey: surfaceID)
+        surfaces.removeValue(forKey: surfaceID)
+        initializedPortBaseline.remove(surfaceID)
+    }
+
+    private func findWorkspaceID(forSurfaceID surfaceID: UUID) -> UUID? {
+        for ws in workspaces {
+            for pid in ws.paneIDs {
+                if paneGroups[pid]?.surfaceIDs.contains(surfaceID) == true {
+                    return ws.id
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: - Personal Features: Persistence
+
+    private static var stateFileURL: URL {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return appSupport.appendingPathComponent("Vmux/state.json")
+    }
+
+    private static func todayDateString() -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd"
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        return formatter.string(from: Date())
+    }
+
+    private func setupDefaultsForFreshLaunch() {
+        agentCommand = Self.detectDefaultAgentCommand()
+        dockApps = Self.discoverDefaultDockApps()
+        snippets = [
+            CommandSnippet(title: "Launch Agent CLI (\(agentCommand))", command: agentCommand),
+            CommandSnippet(title: "Git Status", command: "git status -sb"),
+            CommandSnippet(title: "Git Diff Stat", command: "git diff --stat"),
+            CommandSnippet(title: "Listening Ports", command: "lsof -iTCP -sTCP:LISTEN -nP"),
+        ]
+    }
+
+    private static func detectDefaultAgentCommand() -> String {
+        let home = NSHomeDirectory()
+        let searchDirs = [
+            home + "/.local/bin",
+            home + "/.gemini/bin",
+            "/opt/homebrew/bin",
+            "/usr/local/bin"
+        ]
+        let candidates = ["agy", "gemini", "codex", "claude"]
+        let fm = FileManager.default
+        for cmd in candidates {
+            for dir in searchDirs {
+                if fm.isExecutableFile(atPath: dir + "/" + cmd) {
+                    return cmd
+                }
+            }
+        }
+        return "agy"
+    }
+
+    private static func discoverDefaultDockApps() -> [DockAppItem] {
+        let candidates = [
+            "/Applications/Obsidian.app",
+            "/Applications/Notion.app",
+            "/Applications/Gemini.app",
+            "/Applications/Google Chrome.app",
+            "/Applications/Antigravity.app",
+        ]
+        var items: [DockAppItem] = []
+        for path in candidates where FileManager.default.fileExists(atPath: path) {
+            let bundle = Bundle(path: path)
+            let name = URL(fileURLWithPath: path).deletingPathExtension().lastPathComponent
+            items.append(DockAppItem(name: name, appPath: path, bundleIdentifier: bundle?.bundleIdentifier))
+        }
+        return items
+    }
+
+    func savePersistedState() {
+        let persistedWorkspaces: [PersistedWorkspace] = workspaces.compactMap { ws in
+            let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
+                guard let pg = paneGroups[pid] else { return nil }
+                let persistedSurfaces: [PersistedSurface] = pg.surfaceIDs.compactMap { sid in
+                    guard let s = surfaces[sid] else { return nil }
+                    return PersistedSurface(
+                        id: s.id,
+                        kind: s.kind,
+                        customTitle: s.customTitle,
+                        cwd: s.cwd,
+                        urlString: s.urlString
+                    )
+                }
+                guard !persistedSurfaces.isEmpty else { return nil }
+                return PersistedPaneGroup(
+                    id: pg.id,
+                    selectedSurfaceID: pg.selectedSurfaceID,
+                    surfaces: persistedSurfaces
+                )
+            }
+            guard !persistedPanes.isEmpty else { return nil }
+            return PersistedWorkspace(
+                id: ws.id,
+                customName: ws.customName,
+                isMarkedDone: ws.isMarkedDone,
+                root: ws.root,
+                focusedPaneID: ws.focusedPaneID,
+                panes: persistedPanes
+            )
+        }
+
+        let state = PersistedAppState(
+            sidebarWidth: sidebarWidth,
+            showSidebar: showSidebar,
+            agentCommand: agentCommand,
+            pinnedFolders: pinnedFolders,
+            dockApps: dockApps,
+            snippets: snippets,
+            dailyTokensDate: dailyTokensDate,
+            dailyTokensTotal: dailyTokensTotal,
+            tokenResetCutoffTimestamp: tokenResetCutoff?.timeIntervalSince1970,
+            selectedWorkspaceID: selectedWorkspaceID,
+            workspaces: persistedWorkspaces
+        )
+
+        let url = Self.stateFileURL
+        do {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.prettyPrinted]
+            let data = try encoder.encode(state)
+            try data.write(to: url, options: .atomic)
+            lastPersistenceSaveDate = Date()
+        } catch {
+            // Ignore transient write errors
+        }
+    }
+
+    private func loadPersistedState() -> Bool {
+        let url = Self.stateFileURL
+        guard FileManager.default.fileExists(atPath: url.path),
+              let data = try? Data(contentsOf: url),
+              let state = try? JSONDecoder().decode(PersistedAppState.self, from: data),
+              !state.workspaces.isEmpty else {
+            return false
+        }
+
+        sidebarWidth = min(max(state.sidebarWidth, VmuxTheme.minSidebarWidth), VmuxTheme.maxSidebarWidth)
+        showSidebar = state.showSidebar
+        agentCommand = state.agentCommand.isEmpty ? "agy" : state.agentCommand
+        pinnedFolders = state.pinnedFolders
+        dockApps = state.dockApps.isEmpty ? Self.discoverDefaultDockApps() : state.dockApps
+        snippets = state.snippets
+
+        let today = Self.todayDateString()
+        if state.dailyTokensDate == today {
+            dailyTokensDate = today
+            dailyTokensTotal = state.dailyTokensTotal
+            if let cutoffTS = state.tokenResetCutoffTimestamp {
+                tokenResetCutoff = Date(timeIntervalSince1970: cutoffTS)
+            }
+        } else {
+            dailyTokensDate = today
+            dailyTokensTotal = 0
+            tokenResetCutoff = nil
+        }
+
+        for pws in state.workspaces {
+            let wsNum = nextWorkspaceNum; nextWorkspaceNum += 1
+            var paneMap: [UUID: PersistedPaneGroup] = [:]
+            for pp in pws.panes {
+                paneMap[pp.id] = pp
+            }
+
+            var validPaneIDs: [UUID] = []
+            for pid in pws.root.allPaneIDs {
+                guard let pp = paneMap[pid], !pp.surfaces.isEmpty else { continue }
+                let paneNum = nextPaneNum; nextPaneNum += 1
+                var builtSurfaceIDs: [UUID] = []
+                for ps in pp.surfaces {
+                    let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+                    let surface = SurfaceModel(
+                        id: ps.id,
+                        shortNumber: surfNum,
+                        kind: ps.kind,
+                        customTitle: ps.customTitle,
+                        cwd: ps.cwd,
+                        urlString: ps.urlString,
+                        customCommand: nil
+                    )
+                    surfaces[surface.id] = surface
+                    builtSurfaceIDs.append(surface.id)
+                    switch ps.kind {
+                    case .terminal:
+                        createTerminalController(for: surface, paneID: pp.id, workspaceID: pws.id)
+                    case .browser:
+                        createBrowserController(for: surface, paneID: pp.id, workspaceID: pws.id)
+                    }
+                }
+                let selectedSurf = builtSurfaceIDs.contains(pp.selectedSurfaceID) ? pp.selectedSurfaceID : builtSurfaceIDs[0]
+                let pg = PaneGroupModel(id: pp.id, shortNumber: paneNum, initialSurfaceID: selectedSurf)
+                pg.surfaceIDs = builtSurfaceIDs
+                pg.selectedSurfaceID = selectedSurf
+                paneGroups[pp.id] = pg
+                validPaneIDs.append(pp.id)
+            }
+
+            guard let firstPaneID = validPaneIDs.first else { continue }
+            let ws = WorkspaceModel(
+                id: pws.id,
+                shortNumber: wsNum,
+                customName: pws.customName,
+                initialPaneID: firstPaneID
+            )
+            ws.isMarkedDone = pws.isMarkedDone
+            ws.root = pws.root
+            ws.focusedPaneID = pws.root.contains(paneID: pws.focusedPaneID) ? pws.focusedPaneID : firstPaneID
+            workspaces.append(ws)
+        }
+
+        guard !workspaces.isEmpty else { return false }
+
+        if let savedSel = state.selectedWorkspaceID,
+           workspaces.contains(where: { $0.id == savedSel }) {
+            selectedWorkspaceID = savedSel
+        } else {
+            selectedWorkspaceID = workspaces.first?.id
+        }
+
+        if let ws = selectedWorkspace, let pg = paneGroups[ws.focusedPaneID] {
+            recordFocusHistory(workspaceID: ws.id, paneID: pg.id, surfaceID: pg.selectedSurfaceID)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                self?.focusNativeView(forSurfaceID: pg.selectedSurfaceID)
+            }
+        }
+        return true
+    }
+
+    // MARK: - Personal Features: App Launcher Dock
+
+    func refreshRunningApps() {
+        runningBundleIDs = Set(NSWorkspace.shared.runningApplications.compactMap(\.bundleIdentifier))
+    }
+
+    func isDockAppRunning(_ item: DockAppItem) -> Bool {
+        if let bid = item.bundleIdentifier {
+            return runningBundleIDs.contains(bid)
+        }
+        return false
+    }
+
+    func launchOrActivateApp(_ item: DockAppItem) {
+        let url = URL(fileURLWithPath: item.appPath)
+        guard FileManager.default.fileExists(atPath: item.appPath) else { return }
+        let config = NSWorkspace.OpenConfiguration()
+        config.activates = true
+        NSWorkspace.shared.openApplication(at: url, configuration: config) { [weak self] _, _ in
+            Task { @MainActor in
+                self?.refreshRunningApps()
+            }
+        }
+    }
+
+    func addDockAppViaPicker() {
+        let panel = NSOpenPanel()
+        panel.directoryURL = URL(fileURLWithPath: "/Applications")
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [.applicationBundle]
+        panel.prompt = "Add to Dock"
+        if panel.runModal() == .OK, let url = panel.url {
+            let path = url.path
+            guard !dockApps.contains(where: { $0.appPath == path }) else { return }
+            let bundle = Bundle(path: path)
+            let name = url.deletingPathExtension().lastPathComponent
+            dockApps.append(DockAppItem(name: name, appPath: path, bundleIdentifier: bundle?.bundleIdentifier))
+            savePersistedState()
+        }
+    }
+
+    func removeDockApp(_ id: UUID) {
+        dockApps.removeAll { $0.id == id }
+        savePersistedState()
+    }
+
+    // MARK: - Personal Features: Pinned Project Folders
+
+    func pinFolder(path: String, name: String? = nil) {
+        guard !path.isEmpty, !pinnedFolders.contains(where: { $0.path == path }) else { return }
+        pinnedFolders.append(PinnedFolderItem(name: name, path: path))
+        savePersistedState()
+    }
+
+    func pinCurrentWorkspaceFolder() {
+        guard let cwd = focusedSurface?.cwd ?? selectedWorkspace.flatMap({ primarySurface(for: $0)?.cwd }) else { return }
+        pinFolder(path: cwd)
+    }
+
+    func pinFolderViaPicker() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = "Pin Folder"
+        if panel.runModal() == .OK, let url = panel.url {
+            pinFolder(path: url.path)
+        }
+    }
+
+    func unpinFolder(_ id: UUID) {
+        pinnedFolders.removeAll { $0.id == id }
+        savePersistedState()
+    }
+
+    func openPinnedFolder(_ item: PinnedFolderItem) {
+        if let existing = workspaces.first(where: { primarySurface(for: $0)?.cwd == item.path }) {
+            selectWorkspace(existing.id)
+        } else {
+            _ = createWorkspace(customName: nil, cwd: item.path, select: true)
+            savePersistedState()
+        }
+    }
+
+    // MARK: - Personal Features: 1-Click Gemini (agy) Launcher
+
+    func launchGeminiInCurrentPane() {
+        let cmd = agentCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        _ = addSurface(kind: .terminal, command: cmd.isEmpty ? "agy" : cmd, select: true)
+    }
+
+    func createGeminiWorkspace(cwd: String? = nil) {
+        let cmd = agentCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetCWD = cwd ?? focusedSurface?.cwd ?? NSHomeDirectory()
+        _ = createWorkspace(customName: nil, cwd: targetCWD, command: cmd.isEmpty ? "agy" : cmd, select: true)
+        savePersistedState()
+    }
+
+    // MARK: - Personal Features: Saved Snippets & Commands
+
+    func filteredSnippets() -> [CommandSnippet] {
+        let q = snippetSearchQuery.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !q.isEmpty else { return snippets }
+        return snippets.filter {
+            $0.title.lowercased().contains(q) || $0.command.lowercased().contains(q)
+        }
+    }
+
+    func runSnippet(_ snippet: CommandSnippet, executeImmediately: Bool = true) {
+        showSnippetsOverlay = false
+        let payload = executeImmediately ? snippet.command + "\n" : snippet.command
+        if let surf = focusedSurface, surf.kind == .terminal, let term = terminalControllers[surf.id] {
+            term.sendText(payload)
+            term.focus()
+            return
+        }
+        if let newSurf = addSurface(kind: .terminal, command: executeImmediately ? snippet.command : nil, select: true),
+           !executeImmediately {
+            terminalControllers[newSurf.id]?.sendText(snippet.command)
+        }
+    }
+
+    func addSnippet() {
+        let title = newSnippetTitle.trimmingCharacters(in: .whitespacesAndNewlines)
+        let cmd = newSnippetCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cmd.isEmpty else { return }
+        snippets.append(CommandSnippet(title: title.isEmpty ? cmd : title, command: cmd))
+        newSnippetTitle = ""
+        newSnippetCommand = ""
+        savePersistedState()
+    }
+
+    func deleteSnippet(_ id: UUID) {
+        snippets.removeAll { $0.id == id }
+        savePersistedState()
+    }
+
+    // MARK: - Personal Features: Token Meter & Formatting
+
+    func workspaceTokens(_ workspace: WorkspaceModel) -> Int {
+        var uniqueCWDs: Set<String> = []
+        var fallbackTotal = 0
+        for pid in workspace.paneIDs {
+            if let pg = paneGroups[pid] {
+                for sid in pg.surfaceIDs {
+                    if let s = surfaces[sid] {
+                        let norm = URL(fileURLWithPath: s.cwd).standardizedFileURL.path
+                        uniqueCWDs.insert(norm)
+                        fallbackTotal += s.detectedTokens
+                    }
+                }
+            }
+        }
+        let logTotal = uniqueCWDs.reduce(0) { sum, path in
+            sum + (tokenSummary.byWorkspacePath[path]?.totalTokens ?? 0)
+        }
+        return logTotal > 0 ? logTotal : fallbackTotal
+    }
+
+    var sessionTotalTokens: Int {
+        surfaces.values.reduce(0) { $0 + $1.detectedTokens }
+    }
+
+    func formattedTokenCount(_ count: Int) -> String {
+        if count >= 1_000_000 {
+            return String(format: "%.1fM", Double(count) / 1_000_000.0)
+        } else if count >= 1_000 {
+            return String(format: "%.1fk", Double(count) / 1_000.0)
+        }
+        return "\(count)"
+    }
+
+    func resetDailyTokens() {
+        tokenResetCutoff = Date()
+        manualReportedTokens = 0
+        dailyTokensTotal = 0
+        dailyTokensDate = Self.todayDateString()
+        tokenSummary = .empty
+        for surf in surfaces.values {
+            surf.detectedTokens = 0
+            surf.contextPercent = nil
+        }
+        savePersistedState()
+    }
+
+    // MARK: - Personal Features: Port Toast
+
+    private func showPortToast(workspaceID: UUID, port: Int) {
+        portToastDismissTask?.cancel()
+        let toast = PortToast(workspaceID: workspaceID, port: port)
+        activePortToast = toast
+        portToastDismissTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8.0))
+            guard !Task.isCancelled else { return }
+            if self?.activePortToast?.id == toast.id {
+                self?.activePortToast = nil
+            }
+        }
+    }
+
+    func dismissPortToast() {
+        portToastDismissTask?.cancel()
+        activePortToast = nil
+    }
+
+    func previewPortToast(_ toast: PortToast) {
+        selectWorkspace(toast.workspaceID)
+        openBrowserInSplit(url: "http://localhost:\(toast.port)")
+        dismissPortToast()
+    }
+
+    // MARK: - Personal Features: Focus Timer
+
+    var formattedFocusTimer: String? {
+        guard let rem = focusTimerRemainingSeconds else { return nil }
+        let mins = rem / 60
+        let secs = rem % 60
+        return String(format: "%02d:%02d", mins, secs)
+    }
+
+    func startFocusTimer(minutes: Int) {
+        focusTimerRemainingSeconds = max(minutes, 1) * 60
+        focusTimerRunning = true
+        showFocusTimerPopover = false
+    }
+
+    func togglePauseFocusTimer() {
+        guard focusTimerRemainingSeconds != nil else { return }
+        focusTimerRunning.toggle()
+    }
+
+    func stopFocusTimer() {
+        focusTimerRunning = false
+        focusTimerRemainingSeconds = nil
+        showFocusTimerPopover = false
+    }
+
+    private func startFocusTimerLoop() {
+        focusTimerTask = Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(1.0))
+                guard let self, self.focusTimerRunning, let rem = self.focusTimerRemainingSeconds else { continue }
+                if rem <= 1 {
+                    self.focusTimerRunning = false
+                    self.focusTimerRemainingSeconds = nil
+                    if let ws = self.selectedWorkspace, let pg = self.paneGroups[ws.focusedPaneID] {
+                        self.triggerNotification(
+                            workspaceID: ws.id,
+                            paneID: pg.id,
+                            surfaceID: pg.selectedSurfaceID,
+                            title: "Focus Block Complete",
+                            body: "Time for a quick break!",
+                            source: "timer"
+                        )
+                    } else {
+                        self.postSystemNotificationIfAvailable(title: "Focus Block Complete", body: "Time for a quick break!")
+                    }
+                } else {
+                    self.focusTimerRemainingSeconds = rem - 1
+                }
+            }
+        }
+    }
+
+    // MARK: - Telemetry Loop
+
+    private func startTelemetryLoop() {
+        telemetryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                await self?.refreshTelemetry()
+                try? await Task.sleep(for: .seconds(2.0))
+            }
+        }
+    }
+
+    private func refreshTelemetry() async {
+        let today = Self.todayDateString()
+        if dailyTokensDate != today {
+            dailyTokensDate = today
+            dailyTokensTotal = 0
+            manualReportedTokens = 0
+            tokenResetCutoff = nil
+        }
+
+        refreshRunningApps()
+        systemResources = await SystemMonitor.shared.sampleSystemResources()
+        let summary = await AgentTokenTracker.shared.collectTodaySummary(after: tokenResetCutoff)
+        tokenSummary = summary
+
+        let snapshots: [(UUID, pid_t?, String)] = surfaces.values.compactMap { surf in
+            guard surf.kind == .terminal else { return nil }
+            let pid = terminalControllers[surf.id]?.shellPID
+            return (surf.id, pid, surf.cwd)
+        }
+
+        for (surfID, pid, fallbackCWD) in snapshots {
+            let telemetry = await SystemMonitor.shared.inspect(shellPID: pid, fallbackCWD: fallbackCWD)
+            guard let surf = surfaces[surfID] else { continue }
+            surf.childPID = pid
+            if let cwd = telemetry.cwd {
+                surf.cwd = cwd
+            }
+            surf.gitBranch = telemetry.gitBranch
+            surf.gitDirty = telemetry.gitDirty
+
+            if !initializedPortBaseline.contains(surfID) {
+                initializedPortBaseline.insert(surfID)
+                surf.listeningPorts = telemetry.listeningPorts
+            } else {
+                let oldPorts = Set(surf.listeningPorts)
+                let newPorts = Set(telemetry.listeningPorts).subtracting(oldPorts).sorted()
+                surf.listeningPorts = telemetry.listeningPorts
+                if let firstNewPort = newPorts.first,
+                   let wsID = findWorkspaceID(forSurfaceID: surfID) ?? selectedWorkspaceID {
+                    showPortToast(workspaceID: wsID, port: firstNewPort)
+                }
+            }
+
+            let normCWD = URL(fileURLWithPath: surf.cwd).standardizedFileURL.path
+            if let wsSnap = summary.byWorkspacePath[normCWD] {
+                surf.detectedTokens = wsSnap.totalTokens
+                surf.contextPercent = wsSnap.contextPercent
+                if let m = wsSnap.latestModel {
+                    surf.detectedModel = m
+                }
+            }
+
+            if let controller = terminalControllers[surfID] {
+                let preview = controller.latestNonEmptyLine()
+                if !preview.isEmpty {
+                    surf.lastOutputLine = preview
+                }
+                if summary.byWorkspacePath[normCWD] == nil {
+                    let screenText = controller.readScreenText(maxLines: 60)
+                    let tokenSample = SystemMonitor.parseTokenTelemetry(from: screenText)
+                    if let parsedTokens = tokenSample.tokens, parsedTokens > surf.detectedTokens {
+                        manualReportedTokens += (parsedTokens - surf.detectedTokens)
+                        surf.detectedTokens = parsedTokens
+                    }
+                    if let pct = tokenSample.contextPercent {
+                        surf.contextPercent = pct
+                    }
+                    if let model = tokenSample.model {
+                        surf.detectedModel = model
+                    }
+                }
+            }
+        }
+
+        dailyTokensTotal = summary.todayTotalTokens + manualReportedTokens
+
+        if Date().timeIntervalSince(lastPersistenceSaveDate) >= 4.0 {
+            savePersistedState()
+        }
+    }
+
+    // MARK: - Socket Server & Notifications
+
+    private func startSocketServer() {
+        let server = VmuxSocketServer(socketPath: VmuxDefaults.socketPath) { [weak self] request in
+            guard let self else {
+                return .failure(id: request.id, error: "App store deallocated")
+            }
+            return await self.handleIPCRequest(request)
+        }
+        self.socketServer = server
+        do {
+            try server.start()
+            socketStatusText = VmuxDefaults.socketPath
+        } catch {
+            socketStatusText = "Socket error: \(error.localizedDescription)"
+        }
+    }
+
+    func shutdown() {
+        savePersistedState()
+        telemetryTask?.cancel()
+        focusTimerTask?.cancel()
+        portToastDismissTask?.cancel()
+        socketServer?.stop()
+        for controller in terminalControllers.values {
+            controller.terminate()
+        }
+    }
+
+    private func setupNotificationsIfBundled() {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound, .badge]) { _, _ in }
+    }
+
+    private func postSystemNotificationIfAvailable(title: String, body: String) {
+        guard Bundle.main.bundleIdentifier != nil else { return }
+        let content = UNMutableNotificationContent()
+        content.title = title
+        content.body = body
+        content.sound = .default
+        let req = UNNotificationRequest(identifier: UUID().uuidString, content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(req)
+    }
+
+    // MARK: - IPC Command Router (Full cmux CLI parity)
+
+    func handleIPCRequest(_ request: VmuxRequest) async -> VmuxResponse {
+        switch request.command {
+        case "ping":
+            return .success(id: request.id, data: .object([
+                "pong": .bool(true),
+                "socket": .string(VmuxDefaults.socketPath)
+            ]))
+
+        case "status", "current_workspace":
+            let ws = selectedWorkspace
+            let primary = ws.flatMap { primarySurface(for: $0) }
+            return .success(id: request.id, data: .object([
+                "workspace_count": .int(workspaces.count),
+                "pane_count": .int(paneGroups.count),
+                "surface_count": .int(surfaces.count),
+                "unread_notifications": .int(totalUnreadCount),
+                "workspace_id": ws.map { .string($0.id.uuidString) } ?? .null,
+                "workspace_ref": ws.map { .string("workspace:\($0.shortNumber)") } ?? .null,
+                "workspace_name": ws.map { .string(workspaceDisplayTitle($0)) } ?? .null,
+                "cwd": .string(primary?.cwd ?? ""),
+                "git_branch": primary?.gitBranch.map { .string($0) } ?? .null,
+                "today_tokens": .int(dailyTokensTotal),
+                "today_input_tokens": .int(tokenSummary.todayInputTokens),
+                "today_cached_tokens": .int(tokenSummary.todayCachedTokens),
+                "today_output_tokens": .int(tokenSummary.todayOutputTokens),
+                "socket": .string(VmuxDefaults.socketPath)
+            ]))
+
+        case "list_workspaces":
+            let list: [JSONValue] = workspaces.enumerated().map { idx, ws in
+                let primary = primarySurface(for: ws)
+                let ports = listeningPorts(for: ws).map { JSONValue.int($0) }
+                let paneArr: [JSONValue] = ws.paneIDs.compactMap { pid in
+                    guard let pg = paneGroups[pid] else { return nil }
+                    let surfArr: [JSONValue] = pg.surfaceIDs.compactMap { sid in
+                        guard let s = surfaces[sid] else { return nil }
+                        return .object([
+                            "id": .string(s.id.uuidString),
+                            "ref": .string("surface:\(s.shortNumber)"),
+                            "kind": .string(s.kind.rawValue),
+                            "title": .string(s.displayTitle),
+                            "cwd": .string(s.cwd),
+                            "url": .string(s.urlString),
+                            "selected": .bool(pg.selectedSurfaceID == s.id),
+                            "needs_attention": .bool(s.needsAttention)
+                        ])
+                    }
+                    return .object([
+                        "id": .string(pg.id.uuidString),
+                        "ref": .string("pane:\(pg.shortNumber)"),
+                        "focused": .bool(ws.focusedPaneID == pg.id),
+                        "surfaces": .array(surfArr)
+                    ])
+                }
+                return .object([
+                    "index": .int(idx + 1),
+                    "id": .string(ws.id.uuidString),
+                    "ref": .string("workspace:\(ws.shortNumber)"),
+                    "name": .string(workspaceDisplayTitle(ws)),
+                    "subtitle": .string(workspaceSubtitle(ws)),
+                    "selected": .bool(ws.id == selectedWorkspaceID),
+                    "done": .bool(ws.isMarkedDone),
+                    "cwd": .string(primary?.cwd ?? ""),
+                    "git_branch": primary?.gitBranch.map { .string($0) } ?? .null,
+                    "git_dirty": .bool(primary?.gitDirty ?? false),
+                    "ports": .array(ports),
+                    "unread": .int(unreadCount(for: ws)),
+                    "panes": .array(paneArr)
+                ])
+            }
+            return .success(id: request.id, data: .array(list))
+
+        case "new_workspace":
+            let name = request.params["name"]
+            let cwd = request.params["cwd"] ?? NSHomeDirectory()
+            let cmd = request.params["command"]
+            let ws = createWorkspace(customName: name, cwd: cwd, command: cmd, select: true)
+            let pg = paneGroups[ws.focusedPaneID]
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "workspace_ref": .string("workspace:\(ws.shortNumber)"),
+                "pane_id": .string(ws.focusedPaneID.uuidString),
+                "surface_id": .string(pg?.selectedSurfaceID.uuidString ?? ""),
+                "name": .string(workspaceDisplayTitle(ws))
+            ]))
+
+        case "ssh_workspace":
+            guard let host = request.params["host"], !host.isEmpty else {
+                return .failure(id: request.id, error: "Missing SSH destination (e.g. user@host)")
+            }
+            let remoteCmd = request.params["command"]
+            let sshCmd = remoteCmd != nil ? "ssh -t \(host) \(remoteCmd!)" : "ssh \(host)"
+            let ws = createWorkspace(customName: host, cwd: NSHomeDirectory(), command: sshCmd, select: true)
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "workspace_ref": .string("workspace:\(ws.shortNumber)"),
+                "host": .string(host)
+            ]))
+
+        case "select_workspace":
+            if let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: false) {
+                selectWorkspace(ws.id)
+                return .success(id: request.id)
+            }
+            if let idxStr = request.params["index"], let idx = Int(idxStr) {
+                selectWorkspace(at: idx - 1)
+                return .success(id: request.id)
+            }
+            return .failure(id: request.id, error: "Workspace not found")
+
+        case "rename_workspace":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let name = request.params["name"] else {
+                return .failure(id: request.id, error: "Missing workspace or name")
+            }
+            ws.customName = name.isEmpty ? nil : name
+            return .success(id: request.id)
+
+        case "close_workspace":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            closeWorkspace(ws.id)
+            return .success(id: request.id)
+
+        case "new_surface":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let pid = resolvePaneID(from: request.params, in: ws)
+            let kind: SurfaceKind = (request.params["type"] == "browser") ? .browser : .terminal
+            guard let surf = addSurface(
+                in: ws.id,
+                paneID: pid,
+                kind: kind,
+                url: request.params["url"],
+                command: request.params["command"],
+                select: true
+            ) else {
+                return .failure(id: request.id, error: "Failed to create surface")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "pane_id": .string(pid.uuidString),
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)")
+            ]))
+
+        case "split":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let dirStr = request.params["direction"] ?? "right"
+            let dir: SplitDirection = (dirStr == "down" || dirStr == "vertical") ? .vertical : .horizontal
+            let kind: SurfaceKind = (request.params["type"] == "browser") ? .browser : .terminal
+            let targetPaneID = resolvePaneID(from: request.params, in: ws)
+            guard let surf = splitPane(
+                workspaceID: ws.id,
+                targetPaneID: targetPaneID,
+                direction: dir,
+                kind: kind,
+                url: request.params["url"],
+                command: request.params["command"]
+            ) else {
+                return .failure(id: request.id, error: "Failed to split pane")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "pane_id": .string(ws.focusedPaneID.uuidString),
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)"),
+                "kind": .string(surf.kind.rawValue)
+            ]))
+
+        case "send":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let text = request.params["text"] else {
+                return .failure(id: request.id, error: "Missing text or workspace")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let term = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target surface is not a terminal")
+            }
+            let appendNewline = request.params["newline"] != "false"
+            term.sendText(appendNewline ? text + "\n" : text)
+            return .success(id: request.id, data: .object(["surface_id": .string(sid.uuidString)]))
+
+        case "send_key":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let key = request.params["key"] else {
+                return .failure(id: request.id, error: "Missing key")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let term = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target surface is not a terminal")
+            }
+            term.sendKey(key)
+            return .success(id: request.id, data: .object(["surface_id": .string(sid.uuidString)]))
+
+        case "read_screen":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let term = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target surface is not a terminal")
+            }
+            let lines = Int(request.params["lines"] ?? "120") ?? 120
+            let text = term.readScreenText(maxLines: lines)
+            return .success(id: request.id, data: .object([
+                "surface_id": .string(sid.uuidString),
+                "text": .string(text)
+            ]))
+
+        case "notify":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let pid = resolvePaneID(from: request.params, in: ws)
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let title = request.params["title"] ?? workspaceDisplayTitle(ws)
+            let body = request.params["body"] ?? "Needs your attention"
+            triggerNotification(
+                workspaceID: ws.id,
+                paneID: pid,
+                surfaceID: sid,
+                title: title,
+                body: body,
+                source: "cli"
+            )
+            return .success(id: request.id)
+
+        case "clear_notifications":
+            clearAllNotifications()
+            return .success(id: request.id)
+
+        case "report_tokens":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let surf = surfaces[sid] else {
+                return .failure(id: request.id, error: "Surface not found")
+            }
+            if let tokensStr = request.params["tokens"], let tokens = Int(tokensStr), tokens >= 0 {
+                if tokens > surf.detectedTokens {
+                    manualReportedTokens += (tokens - surf.detectedTokens)
+                } else if surf.detectedTokens == 0 {
+                    manualReportedTokens += tokens
+                }
+                dailyTokensTotal = tokenSummary.todayTotalTokens + manualReportedTokens
+                surf.detectedTokens = tokens
+            }
+            if let ctxStr = request.params["context"], let ctx = Double(ctxStr), ctx >= 0 && ctx <= 100 {
+                surf.contextPercent = ctx
+            }
+            if let model = request.params["model"], !model.isEmpty {
+                surf.detectedModel = model
+            }
+            savePersistedState()
+            return .success(id: request.id, data: .object([
+                "surface_id": .string(sid.uuidString),
+                "detected_tokens": .int(surf.detectedTokens),
+                "context_percent": surf.contextPercent.map { .double($0) } ?? .null,
+                "model": surf.detectedModel.map { .string($0) } ?? .null,
+                "daily_tokens_total": .int(dailyTokensTotal)
+            ]))
+
+        case "screenshot":
+            guard let window = NSApp.windows.first(where: { $0.isVisible }),
+                  let targetView = window.contentView?.superview ?? window.contentView else {
+                return .failure(id: request.id, error: "No visible window")
+            }
+            targetView.layoutSubtreeIfNeeded()
+            let bounds = targetView.bounds
+            guard let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds) else {
+                return .failure(id: request.id, error: "Failed to allocate bitmap")
+            }
+            targetView.cacheDisplay(in: bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                return .failure(id: request.id, error: "Failed to encode PNG")
+            }
+            let outPath = request.params["path"] ?? "/tmp/vmux-window.png"
+            do {
+                try png.write(to: URL(fileURLWithPath: outPath))
+                return .success(id: request.id, data: .object(["path": .string(outPath)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_open":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let url = request.params["url"], !url.isEmpty else {
+                return .failure(id: request.id, error: "Missing url")
+            }
+            if let existingID = findFirstBrowserSurface(in: ws),
+               let browser = browserControllers[existingID] {
+                browser.navigate(to: url)
+                return .success(id: request.id, data: .object(["surface_id": .string(existingID.uuidString), "url": .string(url)]))
+            }
+            guard let newSurf = splitPane(
+                workspaceID: ws.id,
+                targetPaneID: ws.focusedPaneID,
+                direction: .horizontal,
+                kind: .browser,
+                url: url
+            ) else {
+                return .failure(id: request.id, error: "Failed to open browser surface")
+            }
+            return .success(id: request.id, data: .object(["surface_id": .string(newSurf.id.uuidString), "url": .string(url)]))
+
+        case "browser_reload":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            browser.reload()
+            return .success(id: request.id)
+
+        case "browser_url":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            return .success(id: request.id, data: .object(["url": .string(browser.currentURL)]))
+
+        case "browser_eval":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let js = request.params["js"],
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface or missing js")
+            }
+            do {
+                let result = try await browser.evaluateJavaScript(js)
+                return .success(id: request.id, data: .object(["result": .string(result)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        default:
+            return .failure(id: request.id, error: "Unknown command: \(request.command)")
+        }
+    }
+
+    // MARK: - Reference Resolvers (UUID, short ref `workspace:1` / `pane:2` / `surface:3`, or name)
+
+    private func resolveWorkspace(from params: [String: String], allowFallbackToSelected: Bool = true) -> WorkspaceModel? {
+        let candidate = params["workspace"] ?? params["workspace_id"]
+        if let raw = candidate, !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw) {
+                return workspaces.first(where: { $0.id == uuid })
+            }
+            if raw.hasPrefix("workspace:"), let num = Int(raw.dropFirst("workspace:".count)) {
+                return workspaces.first(where: { $0.shortNumber == num })
+            }
+            if let idx = Int(raw), idx >= 1 && idx <= workspaces.count {
+                return workspaces[idx - 1]
+            }
+            if let byName = workspaces.first(where: { workspaceDisplayTitle($0).caseInsensitiveCompare(raw) == .orderedSame }) {
+                return byName
+            }
+        }
+        return allowFallbackToSelected ? selectedWorkspace : nil
+    }
+
+    private func resolvePaneID(from params: [String: String], in workspace: WorkspaceModel) -> UUID {
+        let raw = params["pane"] ?? params["pane_id"]
+        if let raw, !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw), workspace.root.contains(paneID: uuid) {
+                return uuid
+            }
+            if raw.hasPrefix("pane:"), let num = Int(raw.dropFirst("pane:".count)),
+               let match = workspace.paneIDs.first(where: { paneGroups[$0]?.shortNumber == num }) {
+                return match
+            }
+        }
+        return workspace.focusedPaneID
+    }
+
+    private func resolveSurfaceID(from params: [String: String], in workspace: WorkspaceModel) -> UUID {
+        let raw = params["surface"] ?? params["surface_id"]
+        if let raw, !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw), surfaces[uuid] != nil {
+                return uuid
+            }
+            if raw.hasPrefix("surface:"), let num = Int(raw.dropFirst("surface:".count)),
+               let match = surfaces.values.first(where: { $0.shortNumber == num }) {
+                return match.id
+            }
+        }
+        let pid = resolvePaneID(from: params, in: workspace)
+        return paneGroups[pid]?.selectedSurfaceID ?? surfaces.keys.first!
+    }
+
+    private func findFirstBrowserSurface(in workspace: WorkspaceModel) -> UUID? {
+        for pid in workspace.paneIDs {
+            if let pg = paneGroups[pid],
+               let sid = pg.surfaceIDs.first(where: { surfaces[$0]?.kind == .browser }) {
+                return sid
+            }
+        }
+        return nil
+    }
+
+    private func resolveBrowserSurfaceID(from params: [String: String], in workspace: WorkspaceModel) -> UUID? {
+        let candidate = resolveSurfaceID(from: params, in: workspace)
+        if surfaces[candidate]?.kind == .browser {
+            return candidate
+        }
+        return findFirstBrowserSurface(in: workspace)
+    }
+}

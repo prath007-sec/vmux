@@ -1,0 +1,288 @@
+import Foundation
+import Darwin
+
+struct PaneTelemetry: Sendable {
+    let cwd: String?
+    let gitBranch: String?
+    let gitDirty: Bool
+    let listeningPorts: [Int]
+}
+
+struct TokenTelemetrySample: Sendable {
+    let tokens: Int?
+    let contextPercent: Double?
+    let model: String?
+}
+
+actor SystemMonitor {
+    static let shared = SystemMonitor()
+
+    private var prevUserTicks: UInt32 = 0
+    private var prevSysTicks: UInt32 = 0
+    private var prevIdleTicks: UInt32 = 0
+    private var prevNiceTicks: UInt32 = 0
+    private var hasPrevCPUSample: Bool = false
+
+    func inspect(shellPID: pid_t?, fallbackCWD: String) async -> PaneTelemetry {
+        let resolvedCWD = shellPID.flatMap { Self.currentWorkingDirectory(for: $0) } ?? fallbackCWD
+        let gitInfo = Self.gitStatus(at: resolvedCWD)
+        let ports = shellPID.map { Self.listeningPorts(forTreeRootedAt: $0) } ?? []
+        return PaneTelemetry(
+            cwd: resolvedCWD,
+            gitBranch: gitInfo?.branch,
+            gitDirty: gitInfo?.dirty ?? false,
+            listeningPorts: ports
+        )
+    }
+
+    func sampleSystemResources() -> SystemResourceSnapshot {
+        let cpuPct = sampleCPUPercent()
+        let totalBytes = Double(ProcessInfo.processInfo.physicalMemory)
+        let totalGB = totalBytes / (1024.0 * 1024.0 * 1024.0)
+        let usedGB = sampleMemoryUsedGB(fallbackTotalGB: totalGB)
+        return SystemResourceSnapshot(
+            cpuPercent: cpuPct,
+            memoryUsedGB: usedGB,
+            memoryTotalGB: totalGB
+        )
+    }
+
+    private func sampleCPUPercent() -> Int {
+        var count = mach_msg_type_number_t(MemoryLayout<host_cpu_load_info_data_t>.stride / MemoryLayout<integer_t>.stride)
+        var cpuInfo = host_cpu_load_info_data_t()
+        let result = withUnsafeMutablePointer(to: &cpuInfo) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics(mach_host_self(), HOST_CPU_LOAD_INFO, intPtr, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+
+        let user = cpuInfo.cpu_ticks.0
+        let sys = cpuInfo.cpu_ticks.1
+        let idle = cpuInfo.cpu_ticks.2
+        let nice = cpuInfo.cpu_ticks.3
+
+        defer {
+            prevUserTicks = user
+            prevSysTicks = sys
+            prevIdleTicks = idle
+            prevNiceTicks = nice
+            hasPrevCPUSample = true
+        }
+
+        guard hasPrevCPUSample else { return 0 }
+
+        let dUser = Double(user &- prevUserTicks)
+        let dSys = Double(sys &- prevSysTicks)
+        let dIdle = Double(idle &- prevIdleTicks)
+        let dNice = Double(nice &- prevNiceTicks)
+        let total = dUser + dSys + dIdle + dNice
+        guard total > 0 else { return 0 }
+        let busy = dUser + dSys + dNice
+        return min(max(Int(((busy / total) * 100.0).rounded()), 0), 100)
+    }
+
+    private func sampleMemoryUsedGB(fallbackTotalGB: Double) -> Double {
+        var count = mach_msg_type_number_t(MemoryLayout<vm_statistics64_data_t>.stride / MemoryLayout<integer_t>.stride)
+        var vmStats = vm_statistics64_data_t()
+        let result = withUnsafeMutablePointer(to: &vmStats) { ptr in
+            ptr.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { intPtr in
+                host_statistics64(mach_host_self(), HOST_VM_INFO64, intPtr, &count)
+            }
+        }
+        guard result == KERN_SUCCESS else { return 0 }
+        let pageSize = Double(vm_kernel_page_size)
+        let usedPages = Double(vmStats.active_count)
+            + Double(vmStats.wire_count)
+            + Double(vmStats.compressor_page_count)
+        let usedGB = (usedPages * pageSize) / (1024.0 * 1024.0 * 1024.0)
+        return min(max(usedGB, 0), fallbackTotalGB)
+    }
+
+    // MARK: - Token Telemetry Parser for Gemini / agy CLI
+
+    private static let tokenSuffixRegex = try? NSRegularExpression(
+        pattern: #"([0-9]+(?:\.[0-9]+)?)\s*([km])?\s*tokens?"#,
+        options: [.caseInsensitive]
+    )
+    private static let tokenPrefixRegex = try? NSRegularExpression(
+        pattern: #"tokens?\s*[:=]\s*([0-9][0-9,]*)(?:\s*([km]))?"#,
+        options: [.caseInsensitive]
+    )
+    private static let contextSuffixRegex = try? NSRegularExpression(
+        pattern: #"([0-9]{1,3}(?:\.[0-9]+)?)%\s*(?:context|ctx)"#,
+        options: [.caseInsensitive]
+    )
+    private static let contextPrefixRegex = try? NSRegularExpression(
+        pattern: #"(?:context|ctx)\s*[:=]?\s*([0-9]{1,3}(?:\.[0-9]+)?)%"#,
+        options: [.caseInsensitive]
+    )
+    private static let modelRegex = try? NSRegularExpression(
+        pattern: #"(gemini-[a-z0-9.\-]+)"#,
+        options: [.caseInsensitive]
+    )
+
+    static func parseTokenTelemetry(from text: String) -> TokenTelemetrySample {
+        guard !text.isEmpty else {
+            return TokenTelemetrySample(tokens: nil, contextPercent: nil, model: nil)
+        }
+        let nsText = text as NSString
+        let fullRange = NSRange(location: 0, length: nsText.length)
+
+        var parsedTokens: Int?
+        if let regex = tokenSuffixRegex,
+           let match = regex.matches(in: text, options: [], range: fullRange).last,
+           match.numberOfRanges >= 2 {
+            let numStr = nsText.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
+            let unitRange = match.numberOfRanges >= 3 ? match.range(at: 2) : NSRange(location: NSNotFound, length: 0)
+            let unit = unitRange.location != NSNotFound ? nsText.substring(with: unitRange).lowercased() : ""
+            if let value = Double(numStr) {
+                let multiplier: Double = unit == "m" ? 1_000_000 : (unit == "k" ? 1_000 : 1)
+                parsedTokens = Int((value * multiplier).rounded())
+            }
+        }
+        if parsedTokens == nil,
+           let regex = tokenPrefixRegex,
+           let match = regex.matches(in: text, options: [], range: fullRange).last,
+           match.numberOfRanges >= 2 {
+            let numStr = nsText.substring(with: match.range(at: 1)).replacingOccurrences(of: ",", with: "")
+            let unitRange = match.numberOfRanges >= 3 ? match.range(at: 2) : NSRange(location: NSNotFound, length: 0)
+            let unit = unitRange.location != NSNotFound ? nsText.substring(with: unitRange).lowercased() : ""
+            if let value = Double(numStr) {
+                let multiplier: Double = unit == "m" ? 1_000_000 : (unit == "k" ? 1_000 : 1)
+                parsedTokens = Int((value * multiplier).rounded())
+            }
+        }
+
+        var parsedContext: Double?
+        if let regex = contextSuffixRegex,
+           let match = regex.matches(in: text, options: [], range: fullRange).last,
+           match.numberOfRanges >= 2,
+           let pct = Double(nsText.substring(with: match.range(at: 1))),
+           pct >= 0 && pct <= 100 {
+            parsedContext = pct
+        } else if let regex = contextPrefixRegex,
+                  let match = regex.matches(in: text, options: [], range: fullRange).last,
+                  match.numberOfRanges >= 2,
+                  let pct = Double(nsText.substring(with: match.range(at: 1))),
+                  pct >= 0 && pct <= 100 {
+            parsedContext = pct
+        }
+
+        var parsedModel: String?
+        if let regex = modelRegex,
+           let match = regex.matches(in: text, options: [], range: fullRange).last,
+           match.numberOfRanges >= 2 {
+            parsedModel = nsText.substring(with: match.range(at: 1)).lowercased()
+        }
+
+        return TokenTelemetrySample(tokens: parsedTokens, contextPercent: parsedContext, model: parsedModel)
+    }
+
+    // Fast zero-subprocess CWD lookup via libproc
+    private static func currentWorkingDirectory(for pid: pid_t) -> String? {
+        guard pid > 0 else { return nil }
+        // Check deepest foreground child first if available, else the shell itself
+        let targetPID = deepestChildPID(of: pid) ?? pid
+        return procCWD(pid: targetPID) ?? procCWD(pid: pid)
+    }
+
+    private static func procCWD(pid: pid_t) -> String? {
+        var vnodeInfo = proc_vnodepathinfo()
+        let size = Int32(MemoryLayout<proc_vnodepathinfo>.stride)
+        let result = proc_pidinfo(pid, PROC_PIDVNODEPATHINFO, 0, &vnodeInfo, size)
+        guard result == size else { return nil }
+        return withUnsafePointer(to: &vnodeInfo.pvi_cdir.vip_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: Int(MAXPATHLEN)) { cstr in
+                let path = String(cString: cstr)
+                return path.isEmpty ? nil : path
+            }
+        }
+    }
+
+    private static func processTreePIDs(rootedAt rootPID: pid_t) -> [pid_t] {
+        guard rootPID > 0 else { return [] }
+        guard let output = runCommand("/bin/ps", args: ["-axo", "pid=,ppid="]) else {
+            return [rootPID]
+        }
+        var childrenMap: [pid_t: [pid_t]] = [:]
+        for line in output.split(separator: "\n") {
+            let parts = line.split(whereSeparator: { $0.isWhitespace })
+            if parts.count >= 2,
+               let pid = pid_t(parts[0]),
+               let ppid = pid_t(parts[1]) {
+                childrenMap[ppid, default: []].append(pid)
+            }
+        }
+        var result: [pid_t] = []
+        var queue: [pid_t] = [rootPID]
+        var visited: Set<pid_t> = [rootPID]
+        while !queue.isEmpty {
+            let current = queue.removeFirst()
+            result.append(current)
+            for child in childrenMap[current, default: []] where !visited.contains(child) {
+                visited.insert(child)
+                queue.append(child)
+            }
+        }
+        return result
+    }
+
+    private static func deepestChildPID(of rootPID: pid_t) -> pid_t? {
+        let tree = processTreePIDs(rootedAt: rootPID)
+        return tree.last
+    }
+
+    private static func listeningPorts(forTreeRootedAt rootPID: pid_t) -> [Int] {
+        let pids = processTreePIDs(rootedAt: rootPID)
+        guard !pids.isEmpty else { return [] }
+        let pidList = pids.map(String.init).joined(separator: ",")
+        guard let output = runCommand("/usr/sbin/lsof", args: ["-nP", "-a", "-p", pidList, "-iTCP", "-sTCP:LISTEN", "-Fn"]) else {
+            return []
+        }
+        var ports: Set<Int> = []
+        for line in output.split(separator: "\n") {
+            guard line.hasPrefix("n") else { continue }
+            // Format like n*:3000 or n127.0.0.1:5173 or n[::1]:8080
+            if let colonIndex = line.lastIndex(of: ":") {
+                let portStr = line[line.index(after: colonIndex)...]
+                    .prefix(while: { $0.isNumber })
+                if let port = Int(portStr), port > 0 && port <= 65535 {
+                    ports.insert(port)
+                }
+            }
+        }
+        return ports.sorted()
+    }
+
+    private static func gitStatus(at path: String) -> (branch: String, dirty: Bool)? {
+        guard FileManager.default.fileExists(atPath: path) else { return nil }
+        guard let branchOut = runCommand("/usr/bin/git", args: ["-C", path, "rev-parse", "--abbrev-ref", "HEAD"]) else {
+            return nil
+        }
+        let branch = branchOut.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !branch.isEmpty else { return nil }
+        let statusOut = runCommand("/usr/bin/git", args: ["-C", path, "status", "--porcelain", "--untracked-files=no"]) ?? ""
+        let dirty = !statusOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        return (branch, dirty)
+    }
+
+    private static func runCommand(_ executable: String, args: [String]) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: executable)
+        proc.arguments = args
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        return String(data: data, encoding: .utf8)
+    }
+}

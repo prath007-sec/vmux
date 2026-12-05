@@ -1,0 +1,196 @@
+import AppKit
+import SwiftUI
+
+struct MainWindowView: View {
+    @Bindable var store: AppStore
+
+    var body: some View {
+        ZStack {
+            HStack(spacing: 0) {
+                if store.showSidebar {
+                    SidebarView(store: store)
+                        .frame(width: store.sidebarWidth)
+
+                    SidebarResizeDivider(width: $store.sidebarWidth)
+                }
+
+                // Right Main Column: Unified Titlebar ([folder] ~) + Workspace Canvas
+                VStack(spacing: 0) {
+                    mainTitlebar
+
+                    Rectangle()
+                        .fill(VmuxTheme.divider)
+                        .frame(height: 1)
+
+                    workspacesStage
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+
+            if store.showCommandPalette {
+                CommandPaletteOverlayView(store: store)
+            }
+
+            if store.showSnippetsOverlay {
+                SnippetsOverlayView(store: store)
+            }
+
+            if let toast = store.activePortToast {
+                VStack {
+                    Spacer()
+                    HStack {
+                        Spacer()
+                        HStack(spacing: 10) {
+                            Circle()
+                                .fill(VmuxTheme.green)
+                                .frame(width: 7, height: 7)
+
+                            Text("localhost:\(toast.port) listening")
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundStyle(VmuxTheme.textPrimary)
+
+                            Button("Preview") {
+                                store.previewPortToast(toast)
+                            }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 8)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.activeWorkspaceBlue))
+                            .buttonStyle(.plain)
+
+                            Button {
+                                store.dismissPortToast()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(VmuxTheme.textMuted)
+                            }
+                            .buttonStyle(.plain)
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(hex: "#1E1E20")))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(VmuxTheme.activeWorkspaceBlue.opacity(0.45), lineWidth: 1))
+                        .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
+                    }
+                    .padding(.trailing, 16)
+                    .padding(.bottom, 16)
+                }
+            }
+        }
+        .background(
+            WindowConfigurator { isFS in
+                store.isFullScreen = isFS
+            }
+        )
+        .background(VmuxTheme.canvasBg)
+        .ignoresSafeArea(.container, edges: .top)
+        .preferredColorScheme(.dark)
+        .sheet(isPresented: $store.showShortcutsSheet) {
+            ShortcutsReferenceSheet(store: store)
+        }
+    }
+
+    /// Top bar above the terminal/pane area: `[📁 ~]` (plus leading controls if sidebar is hidden)
+    private var mainTitlebar: some View {
+        let activeCWD = store.focusedSurface?.cwd ?? NSHomeDirectory()
+        let titleText = store.focusedSurface?.displayTitle ?? "~"
+
+        return ZStack(alignment: .leading) {
+            WindowDragStripView()
+
+            HStack(spacing: 7) {
+                if !store.showSidebar {
+                    Color.clear
+                        .frame(width: store.isFullScreen ? 8 : 74, height: VmuxTheme.titlebarHeight)
+                        .allowsHitTesting(false)
+
+                    TitlebarLeadingControlsView(store: store)
+                        .padding(.trailing, 4)
+                }
+
+                NativeFolderIconView(path: activeCWD)
+
+                Text(titleText)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.86))
+                    .lineLimit(1)
+                    .allowsHitTesting(false)
+
+                Spacer(minLength: 8)
+
+                if let branch = store.focusedSurface?.gitBranch {
+                    HStack(spacing: 4) {
+                        Image(systemName: "arrow.triangle.branch")
+                            .font(.system(size: 10))
+                        Text(branch + (store.focusedSurface?.gitDirty == true ? "*" : ""))
+                            .font(.system(size: 11, design: .monospaced))
+                    }
+                    .foregroundStyle(store.focusedSurface?.gitDirty == true ? VmuxTheme.amber : VmuxTheme.textSecondary)
+                    .allowsHitTesting(false)
+                }
+            }
+            .padding(.leading, store.showSidebar ? 12 : 0)
+            .padding(.trailing, 12)
+        }
+        .frame(height: VmuxTheme.titlebarHeight)
+        .background(VmuxTheme.titlebarBg)
+    }
+
+    /// Keeps every workspace mounted in a ZStack (just like manaflow-ai/cmux ContentView) so switching is instant
+    private var workspacesStage: some View {
+        ZStack {
+            ForEach(store.workspaces) { workspace in
+                let isSelected = (store.selectedWorkspace?.id == workspace.id)
+                Group {
+                    if let zoomedID = workspace.zoomedPaneID,
+                       let zoomedPG = store.paneGroups[zoomedID] {
+                        PaneGroupView(
+                            store: store,
+                            workspace: workspace,
+                            paneGroup: zoomedPG,
+                            isPaneFocused: true,
+                            isMultiplePanes: false
+                        )
+                    } else {
+                        SplitContainerView(store: store, workspace: workspace, node: workspace.root)
+                    }
+                }
+                .opacity(isSelected ? 1 : 0)
+                .allowsHitTesting(isSelected)
+                .accessibilityHidden(!isSelected)
+            }
+        }
+        .background(Color(hex: store.ghosttyConfig.backgroundHex))
+    }
+}
+
+private struct SidebarResizeDivider: View {
+    @Binding var width: CGFloat
+
+    var body: some View {
+        Rectangle()
+            .fill(VmuxTheme.divider)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 6)
+                    .contentShape(Rectangle())
+                    .onHover { hovering in
+                        if hovering {
+                            NSCursor.resizeLeftRight.push()
+                        } else {
+                            NSCursor.pop()
+                        }
+                    }
+                    .gesture(
+                        DragGesture(minimumDistance: 1)
+                            .onChanged { value in
+                                let proposed = width + value.translation.width
+                                width = min(max(proposed, VmuxTheme.minSidebarWidth), VmuxTheme.maxSidebarWidth)
+                            }
+                    )
+            }
+    }
+}

@@ -1,0 +1,395 @@
+import AppKit
+import Darwin
+import Foundation
+import SwiftTerm
+import VmuxProtocol
+
+final class OutputRingBuffer: @unchecked Sendable {
+    private let lock = NSLock()
+    private var lines: [String] = []
+    private var pendingLine: String = ""
+    private var pendingCR: Bool = false
+    private let maxLines = 500
+
+    private static let ansiRegex = try? NSRegularExpression(
+        pattern: "\u{001B}(?:\\[[0-?]*[ -/]*[@-~]|\\][^\u{0007}\u{001B}]*(?:\u{0007}|\u{001B}\\\\)|[@-Z\\\\-_])",
+        options: []
+    )
+
+    func append(slice: ArraySlice<UInt8>) {
+        guard let raw = String(bytes: slice, encoding: .utf8), !raw.isEmpty else { return }
+        let stripped = Self.stripANSI(raw)
+        guard !stripped.isEmpty else { return }
+
+        lock.lock()
+        defer { lock.unlock() }
+
+        for scalar in stripped.unicodeScalars {
+            switch scalar {
+            case "\n":
+                pendingCR = false
+                lines.append(pendingLine)
+                pendingLine = ""
+                if lines.count > maxLines {
+                    lines.removeFirst(lines.count - maxLines)
+                }
+            case "\r":
+                pendingCR = true
+            default:
+                if pendingCR {
+                    pendingCR = false
+                    pendingLine = ""
+                }
+                if scalar.value >= 32 || scalar == "\t" {
+                    pendingLine.unicodeScalars.append(scalar)
+                }
+            }
+        }
+    }
+
+    func recentOutput(maxLines requested: Int) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        var copy = lines
+        if !pendingLine.isEmpty {
+            copy.append(pendingLine)
+        }
+        return copy.suffix(requested).joined(separator: "\n")
+    }
+
+    func latestNonEmptyLine() -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        let pending = pendingLine.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !pending.isEmpty { return pending }
+        for line in lines.reversed() {
+            let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !trimmed.isEmpty { return trimmed }
+        }
+        return ""
+    }
+
+    private static func stripANSI(_ input: String) -> String {
+        guard let regex = ansiRegex else { return input }
+        let range = NSRange(input.startIndex..<input.endIndex, in: input)
+        return regex.stringByReplacingMatches(in: input, options: [], range: range, withTemplate: "")
+    }
+}
+
+@MainActor
+final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcessDelegate {
+    let surfaceID: UUID
+    var paneID: UUID
+    let workspaceID: UUID
+    let terminalView: VmuxTerminalView
+
+    var onTitleChange: ((String) -> Void)?
+    var onDirectoryChange: ((String) -> Void)?
+    var onNotification: ((String, String, String) -> Void)?
+    var onProcessExit: ((Int32?) -> Void)?
+    var onFocusRequest: (() -> Void)?
+
+    private var process: LocalProcess!
+    private let outputBuffer = OutputRingBuffer()
+    private var oscObservation: TerminalOscObservation?
+    private var hasStarted = false
+    private var currentCols: UInt16 = 80
+    private var currentRows: UInt16 = 24
+
+    init(
+        surfaceID: UUID,
+        paneID: UUID,
+        workspaceID: UUID,
+        initialCWD: String,
+        ghosttyConfig: GhosttyUserConfig,
+        customCommand: String? = nil
+    ) {
+        self.surfaceID = surfaceID
+        self.paneID = paneID
+        self.workspaceID = workspaceID
+        self.terminalView = VmuxTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        super.init()
+
+        self.process = LocalProcess(delegate: self)
+        configureAppearance(ghosttyConfig)
+        terminalView.terminalDelegate = self
+        terminalView.onMouseFocus = { [weak self] in
+            self?.onFocusRequest?()
+        }
+
+        registerOSCHandlers()
+        startShell(cwd: initialCWD, customCommand: customCommand)
+    }
+
+    var shellPID: pid_t? {
+        let pid = process.shellPid
+        return pid > 0 ? pid : nil
+    }
+
+    private func configureAppearance(_ config: GhosttyUserConfig) {
+        terminalView.appearance = NSAppearance(named: .darkAqua)
+
+        if let family = config.fontFamily, let customFont = NSFont(name: family, size: config.fontSize) {
+            terminalView.font = customFont
+        } else if let menlo = NSFont(name: "Menlo-Regular", size: config.fontSize) {
+            terminalView.font = menlo
+        } else {
+            terminalView.font = NSFont.monospacedSystemFont(ofSize: config.fontSize, weight: .regular)
+        }
+
+        // Install 16-color ANSI palette FIRST, then set native fg/bg so palette install never resets them
+        let palette: [SwiftTerm.Color] = [
+            hexColor(0x1D1F21), // black
+            hexColor(0xCC6666), // red
+            hexColor(0xB5BD68), // green
+            hexColor(0xF0C674), // yellow
+            hexColor(0x81A2BE), // blue
+            hexColor(0xB294BB), // magenta
+            hexColor(0x8ABEB7), // cyan
+            hexColor(0xC5C8C6), // white
+            hexColor(0x666666), // bright black
+            hexColor(0xD54E53), // bright red
+            hexColor(0xB9CA4A), // bright green
+            hexColor(0xE7C547), // bright yellow
+            hexColor(0x7AA6DA), // bright blue
+            hexColor(0xC397D8), // bright magenta
+            hexColor(0x70C0B1), // bright cyan
+            hexColor(0xEAEAEA), // bright white
+        ]
+        terminalView.installColors(palette)
+
+        let bg = NSColor.fromHex(config.backgroundHex)
+        let fg = NSColor.fromHex(config.foregroundHex)
+        terminalView.translucentCellBackgrounds = true
+        terminalView.nativeBackgroundColor = bg.withAlphaComponent(0.999)
+        terminalView.nativeForegroundColor = fg
+        terminalView.caretColor = NSColor(srgbRed: 0.90, green: 0.90, blue: 0.90, alpha: 1.0)
+        terminalView.selectedTextBackgroundColor = NSColor(srgbRed: 0.0, green: 0.502, blue: 1.0, alpha: 0.35)
+        terminalView.updateColorScheme(.dark, notify: false)
+        terminalView.setCursorStyle(.steadyBlock)
+    }
+
+    private func hexColor(_ hex: UInt32) -> SwiftTerm.Color {
+        let r = UInt16((hex >> 16) & 0xFF) * 257
+        let g = UInt16((hex >> 8) & 0xFF) * 257
+        let b = UInt16(hex & 0xFF) * 257
+        return SwiftTerm.Color(red: r, green: g, blue: b)
+    }
+
+    private func registerOSCHandlers() {
+        oscObservation = terminalView.observeOscEvents(codes: [99]) { [weak self] event in
+            guard let payload = String(bytes: event.payload, encoding: .utf8), !payload.isEmpty else { return }
+            let parts = payload.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
+            let body = parts.count == 2 ? String(parts[1]) : payload
+            guard !body.isEmpty else { return }
+            Task { @MainActor [weak self] in
+                self?.onNotification?("Agent Notification", body, "osc99")
+            }
+        }
+    }
+
+    private func startShell(cwd: String, customCommand: String?) {
+        guard !hasStarted else { return }
+        hasStarted = true
+
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
+
+        var envDict = ProcessInfo.processInfo.environment
+        // Strip transient agent-harness metadata and local proxy vars so child shells stay clean
+        envDict.removeValue(forKey: "ANTIGRAVITY_SOURCE_METADATA")
+        let proxyKeys = ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy"]
+        for key in proxyKeys {
+            if let val = envDict[key], val.contains("127.0.0.1:") {
+                envDict.removeValue(forKey: key)
+            }
+        }
+        let certKeys = [
+            "AWS_CA_BUNDLE", "CURL_CA_BUNDLE", "GIT_SSL_CAINFO",
+            "GRPC_DEFAULT_SSL_ROOTS_FILE_PATH", "NODE_EXTRA_CA_CERTS",
+            "PIP_CERT", "REQUESTS_CA_BUNDLE", "SSL_CERT_FILE", "npm_config_cafile"
+        ]
+        for key in certKeys {
+            if let val = envDict[key], val.contains("/proxy_cert_") {
+                envDict.removeValue(forKey: key)
+            }
+        }
+
+        envDict["TERM"] = "xterm-256color"
+        envDict["COLORTERM"] = "truecolor"
+        envDict["TERM_PROGRAM"] = "vmux"
+        envDict[VmuxDefaults.socketEnvVar] = VmuxDefaults.socketPath
+        envDict[VmuxDefaults.workspaceEnvVar] = workspaceID.uuidString
+        envDict[VmuxDefaults.paneEnvVar] = paneID.uuidString
+        envDict[VmuxDefaults.surfaceEnvVar] = surfaceID.uuidString
+
+        let existingPath = envDict["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
+        let resBinDir = (Bundle.main.resourceURL?.appendingPathComponent("bin").path) ?? ""
+        let macosDir = (Bundle.main.executableURL?.deletingLastPathComponent().path) ?? ""
+        let homeDir = NSHomeDirectory()
+        let extraPaths = [
+            resBinDir,
+            macosDir,
+            "/opt/homebrew/bin",
+            "/usr/local/bin",
+            homeDir + "/.local/bin",
+            homeDir + "/.gemini/bin"
+        ].filter { !$0.isEmpty }
+        envDict["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
+
+        let envArray = envDict.map { "\($0.key)=\($0.value)" }
+        let safeCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
+
+        process.startProcess(
+            executable: shell,
+            args: ["-l"],
+            environment: envArray,
+            execName: shellName,
+            currentDirectory: safeCWD
+        )
+
+        if let cmd = customCommand, !cmd.isEmpty {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
+                self?.sendText(cmd + "\n")
+            }
+        }
+    }
+
+    func sendText(_ text: String) {
+        let bytes = Array(text.utf8)
+        process.send(data: bytes[...])
+    }
+
+    func sendKey(_ key: String) {
+        let seq: [UInt8]
+        switch key.lowercased() {
+        case "enter", "return": seq = [0x0D]
+        case "esc", "escape": seq = [0x1B]
+        case "tab": seq = [0x09]
+        case "ctrl-c", "c-c": seq = [0x03]
+        case "ctrl-d", "c-d": seq = [0x04]
+        case "ctrl-z", "c-z": seq = [0x1A]
+        case "ctrl-l", "c-l": seq = [0x0C]
+        case "up": seq = [0x1B, 0x5B, 0x41]
+        case "down": seq = [0x1B, 0x5B, 0x42]
+        case "right": seq = [0x1B, 0x5B, 0x43]
+        case "left": seq = [0x1B, 0x5B, 0x44]
+        default:
+            seq = Array(key.utf8)
+        }
+        process.send(data: seq[...])
+    }
+
+    func focus() {
+        terminalView.window?.makeFirstResponder(terminalView)
+    }
+
+    func readScreenText(maxLines: Int = 200) -> String {
+        outputBuffer.recentOutput(maxLines: maxLines)
+    }
+
+    func latestNonEmptyLine() -> String {
+        outputBuffer.latestNonEmptyLine()
+    }
+
+    func terminate() {
+        oscObservation = nil
+        process.terminate()
+    }
+
+    // MARK: - LocalProcessDelegate
+
+    nonisolated func dataReceived(slice: ArraySlice<UInt8>) {
+        outputBuffer.append(slice: slice)
+        let bytes = Array(slice)
+        Task { @MainActor [weak self] in
+            self?.terminalView.feed(byteArray: bytes[...])
+        }
+    }
+
+    nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
+        Task { @MainActor [weak self] in
+            self?.onProcessExit?(exitCode)
+        }
+    }
+
+    nonisolated func getWindowSize() -> winsize {
+        winsize(ws_row: 24, ws_col: 80, ws_xpixel: 0, ws_ypixel: 0)
+    }
+
+    // MARK: - TerminalViewDelegate
+
+    func sizeChanged(source: TerminalView, newCols: Int, newRows: Int) {
+        currentCols = UInt16(max(newCols, 1))
+        currentRows = UInt16(max(newRows, 1))
+        guard process.running else { return }
+        var ws = winsize(ws_row: currentRows, ws_col: currentCols, ws_xpixel: 0, ws_ypixel: 0)
+        _ = ioctl(process.childfd, TIOCSWINSZ, &ws)
+    }
+
+    func setTerminalTitle(source: TerminalView, title: String) {
+        guard !title.isEmpty else { return }
+        onTitleChange?(title)
+    }
+
+    func hostCurrentDirectoryUpdate(source: TerminalView, directory: String?) {
+        guard let directory, !directory.isEmpty else { return }
+        if let url = URL(string: directory), url.isFileURL {
+            onDirectoryChange?(url.path)
+        } else {
+            onDirectoryChange?(directory)
+        }
+    }
+
+    func send(source: TerminalView, data: ArraySlice<UInt8>) {
+        process.send(data: data)
+    }
+
+    func scrolled(source: TerminalView, position: Double) {}
+
+    func requestOpenLink(source: TerminalView, link: String, params: [String: String]) {
+        if let url = URL(string: link) {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
+    func bell(source: TerminalView) {
+        let preview = latestNonEmptyLine()
+        onNotification?(
+            "Terminal Bell",
+            preview.isEmpty ? "Surface needs attention" : preview,
+            "bell"
+        )
+    }
+
+    func bell(source: TerminalView, style: BellStyle) {
+        bell(source: source)
+    }
+
+    func clipboardCopy(source: TerminalView, content: Data) {
+        if let str = String(data: content, encoding: .utf8) {
+            let pb = NSPasteboard.general
+            pb.clearContents()
+            pb.setString(str, forType: .string)
+        }
+    }
+
+    func rangeChanged(source: TerminalView, startY: Int, endY: Int) {}
+
+    func notification(source: TerminalView, title: String, body: String) {
+        let cleanTitle = title.isEmpty ? "Notification" : title
+        let cleanBody = body.isEmpty ? latestNonEmptyLine() : body
+        onNotification?(cleanTitle, cleanBody, "osc")
+    }
+}
+
+final class VmuxTerminalView: TerminalView {
+    var onMouseFocus: (() -> Void)?
+
+    override var isOpaque: Bool { false }
+
+    override func mouseDown(with event: NSEvent) {
+        onMouseFocus?()
+        super.mouseDown(with: event)
+    }
+}
