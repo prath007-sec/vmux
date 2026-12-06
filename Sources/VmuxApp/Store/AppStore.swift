@@ -1640,7 +1640,7 @@ final class AppStore {
 
         switch placement.lowercased() {
         case "workspace":
-            let ws = createWorkspace(customName: "🤖 \(role)", cwd: cwd ?? primarySurface(for: targetWS!)?.cwd ?? NSHomeDirectory(), command: resolvedCMD, select: true)
+            let ws = createWorkspace(customName: role, cwd: cwd ?? primarySurface(for: targetWS!)?.cwd ?? NSHomeDirectory(), command: resolvedCMD, select: true)
             spawnSurface = paneGroups[ws.focusedPaneID].flatMap { surfaces[$0.selectedSurfaceID] }
         case "tab":
             spawnSurface = addSurface(in: targetWS?.id, paneID: targetWS?.focusedPaneID, kind: .terminal, command: resolvedCMD, select: true)
@@ -1664,7 +1664,7 @@ final class AppStore {
             return nil
         }
 
-        surf.customTitle = "🤖 \(role)"
+        surf.customTitle = role
         surf.lastAgentProvider = resolvedCMD
         let run = AgentRunItem(
             id: UUID(),
@@ -1963,7 +1963,7 @@ final class AppStore {
         let sess = cleaned.isEmpty ? "vmux-\(Int(Date().timeIntervalSince1970) % 100000)" : cleaned
         let cmd = "\"\(tmuxPath)\" -L vmux new-session -A -s \(SSHWorkspaceService.shellEscape(sess))"
         let surf = addSurface(in: workspaceID, kind: .terminal, command: cmd, select: true)
-        surf?.customTitle = "♾ \(sess)"
+        surf?.customTitle = sess
         surf?.autoResumeCommand = cmd
         recordEvent("local_tmux.open", detail: sess, workspaceID: workspaceID ?? selectedWorkspaceID)
         savePersistedState()
