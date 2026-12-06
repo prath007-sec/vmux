@@ -140,8 +140,23 @@ struct PaneGroupView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(Color(hex: store.ghosttyConfig.backgroundHex))
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background {
+            GeometryReader { geo in
+                let frame = geo.frame(in: .named("vmuxWindow"))
+                Color.clear
+                    .onAppear { store.reportPaneFrame(frame, for: paneGroup.id) }
+                    .onChange(of: frame) { _, newFrame in store.reportPaneFrame(newFrame, for: paneGroup.id) }
+                    .onDisappear { store.clearPaneFrame(for: paneGroup.id) }
+            }
+        }
         .overlay {
-            if attention {
+            if let drag = store.activeTabDrag,
+               drag.targetPaneID == paneGroup.id,
+               let zone = drag.targetZone {
+                PremiereDropZoneOverlay(zone: zone)
+                    .allowsHitTesting(false)
+            } else if attention {
                 // Notification Ring! (cmux's signature blue ring around panes needing attention)
                 RoundedRectangle(cornerRadius: 4)
                     .stroke(VmuxTheme.attentionRing, lineWidth: 2)
@@ -233,6 +248,10 @@ private struct SurfaceTabChip: View {
         store.renamingSurfaceID == surface.id
     }
 
+    private var isBeingDragged: Bool {
+        store.activeTabDrag?.surfaceID == surface.id
+    }
+
     var body: some View {
         HStack(spacing: 6) {
             Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
@@ -289,10 +308,27 @@ private struct SurfaceTabChip: View {
                 .fill(VmuxTheme.divider)
                 .frame(width: 1)
         }
+        .opacity(isBeingDragged ? 0.38 : 1.0)
         .contentShape(Rectangle())
         .onTapGesture {
             store.selectSurface(surface.id, in: paneGroup.id, workspaceID: workspace.id)
         }
+        .gesture(
+            DragGesture(minimumDistance: 5, coordinateSpace: .named("vmuxWindow"))
+                .onChanged { value in
+                    guard !isRenaming else { return }
+                    store.updateTabDrag(
+                        surface: surface,
+                        sourcePaneID: paneGroup.id,
+                        sourceWorkspaceID: workspace.id,
+                        pointInWindow: value.location
+                    )
+                }
+                .onEnded { _ in
+                    guard !isRenaming else { return }
+                    store.commitTabDrop()
+                }
+        )
         .onHover { hovering in
             if hovering {
                 store.hoveredSurfaceID = surface.id
@@ -315,6 +351,85 @@ private struct SurfaceTabChip: View {
             Button("Close Tab (⌘W)", role: .destructive) {
                 store.closeSurface(surface.id, in: paneGroup.id, workspaceID: workspace.id)
             }
+        }
+    }
+}
+
+private struct PremiereDropZoneOverlay: View {
+    let zone: PaneDropZone
+
+    private var zoneLabel: String {
+        switch zone {
+        case .left: return "Place Left"
+        case .right: return "Place Right"
+        case .top: return "Place Top"
+        case .bottom: return "Place Bottom"
+        case .center: return "Add as Tab"
+        }
+    }
+
+    private var zoneIcon: String {
+        switch zone {
+        case .left: return "rectangle.lefthalf.inset.filled"
+        case .right: return "rectangle.righthalf.inset.filled"
+        case .top: return "rectangle.tophalf.inset.filled"
+        case .bottom: return "rectangle.bottomhalf.inset.filled"
+        case .center: return "plus.rectangle.on.rectangle"
+        }
+    }
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let h = geo.size.height
+            let rect: CGRect = {
+                switch zone {
+                case .left:
+                    return CGRect(x: 0, y: 0, width: w * 0.5, height: h)
+                case .right:
+                    return CGRect(x: w * 0.5, y: 0, width: w * 0.5, height: h)
+                case .top:
+                    return CGRect(x: 0, y: 0, width: w, height: h * 0.5)
+                case .bottom:
+                    return CGRect(x: 0, y: h * 0.5, width: w, height: h * 0.5)
+                case .center:
+                    return CGRect(x: 0, y: 0, width: w, height: h)
+                }
+            }()
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(VmuxTheme.activeWorkspaceBlue.opacity(0.16))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            .stroke(Color(hex: "#3CA0FF"), lineWidth: 2)
+                    )
+                    .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.95), radius: 9)
+                    .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.50), radius: 20)
+
+                HStack(spacing: 6) {
+                    Image(systemName: zoneIcon)
+                        .font(.system(size: 12, weight: .semibold))
+                    Text(zoneLabel)
+                        .font(.system(size: 12, weight: .semibold))
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 6)
+                .background(
+                    Capsule()
+                        .fill(Color(hex: "#0D1726").opacity(0.88))
+                )
+                .overlay(
+                    Capsule()
+                        .stroke(Color(hex: "#3CA0FF").opacity(0.85), lineWidth: 1)
+                )
+                .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.6), radius: 8)
+            }
+            .padding(4)
+            .frame(width: rect.width, height: rect.height)
+            .offset(x: rect.minX, y: rect.minY)
+            .animation(.interactiveSpring(response: 0.16, dampingFraction: 0.84), value: zone)
         }
     }
 }

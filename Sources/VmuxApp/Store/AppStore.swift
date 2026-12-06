@@ -52,6 +52,7 @@ final class AppStore {
     var renameSurfaceDraft: String = ""
     var hoveredWorkspaceID: UUID?
     var hoveredSurfaceID: UUID?
+    var activeTabDrag: DraggedTabState? = nil
 
     // Focus History (powers <- and -> buttons in sidebar header)
     var focusHistory: [FocusHistoryEntry] = []
@@ -122,6 +123,12 @@ final class AppStore {
 
     @ObservationIgnored
     private var nextSurfaceNum = 1
+
+    @ObservationIgnored
+    private var paneFramesInWindow: [UUID: CGRect] = [:]
+
+    @ObservationIgnored
+    private var workspaceRowFramesInWindow: [UUID: CGRect] = [:]
 
     init() {
         setupNotificationsIfBundled()
@@ -574,6 +581,351 @@ final class AppStore {
         ws.root = ws.root.updatingRatio(splitID: splitID, ratio: ratio)
     }
 
+    // MARK: - Premiere Pro-Style Tab Drag & Docking
+
+    func reportPaneFrame(_ rect: CGRect, for paneID: UUID) {
+        guard rect.width > 1, rect.height > 1 else { return }
+        paneFramesInWindow[paneID] = rect
+    }
+
+    func clearPaneFrame(for paneID: UUID) {
+        paneFramesInWindow.removeValue(forKey: paneID)
+    }
+
+    func reportWorkspaceRowFrame(_ rect: CGRect, for workspaceID: UUID) {
+        guard rect.width > 1, rect.height > 1 else { return }
+        workspaceRowFramesInWindow[workspaceID] = rect
+    }
+
+    func clearWorkspaceRowFrame(for workspaceID: UUID) {
+        workspaceRowFramesInWindow.removeValue(forKey: workspaceID)
+    }
+
+    func updateTabDrag(
+        surface: SurfaceModel,
+        sourcePaneID: UUID,
+        sourceWorkspaceID: UUID,
+        pointInWindow: CGPoint
+    ) {
+        var drag = activeTabDrag ?? DraggedTabState(
+            surfaceID: surface.id,
+            sourcePaneID: sourcePaneID,
+            sourceWorkspaceID: sourceWorkspaceID,
+            title: surface.displayTitle,
+            kind: surface.kind,
+            currentPoint: pointInWindow,
+            targetPaneID: nil,
+            targetZone: nil,
+            targetWorkspaceID: nil
+        )
+        drag.currentPoint = pointInWindow
+
+        if showSidebar,
+           let matchedWS = workspaces.first(where: { ws in
+               ws.id != sourceWorkspaceID && (workspaceRowFramesInWindow[ws.id]?.contains(pointInWindow) == true)
+           }) {
+            drag.targetWorkspaceID = matchedWS.id
+            drag.targetPaneID = nil
+            drag.targetZone = nil
+            activeTabDrag = drag
+            return
+        }
+
+        drag.targetWorkspaceID = nil
+        drag.targetPaneID = nil
+        drag.targetZone = nil
+
+        if let ws = selectedWorkspace {
+            let visiblePaneIDs = ws.zoomedPaneID.map { [$0] } ?? ws.paneIDs
+            for pid in visiblePaneIDs {
+                guard let rect = paneFramesInWindow[pid], rect.contains(pointInWindow) else { continue }
+                let zone = Self.computeDropZone(point: pointInWindow, in: rect)
+                let sourceCount = paneGroups[sourcePaneID]?.surfaceIDs.count ?? 0
+                let isNoOpSelfCenter = (pid == sourcePaneID && zone == .center && sourceCount <= 1)
+                if !isNoOpSelfCenter {
+                    drag.targetPaneID = pid
+                    drag.targetZone = zone
+                }
+                break
+            }
+        }
+
+        activeTabDrag = drag
+    }
+
+    func cancelTabDrag() {
+        activeTabDrag = nil
+    }
+
+    func commitTabDrop() {
+        guard let drag = activeTabDrag else { return }
+        activeTabDrag = nil
+
+        if let targetWSID = drag.targetWorkspaceID {
+            _ = moveSurfaceToWorkspace(
+                surfaceID: drag.surfaceID,
+                fromPaneID: drag.sourcePaneID,
+                fromWorkspaceID: drag.sourceWorkspaceID,
+                toWorkspaceID: targetWSID
+            )
+            return
+        }
+
+        if let targetPaneID = drag.targetPaneID, let zone = drag.targetZone {
+            let targetWSID = selectedWorkspace?.id ?? drag.sourceWorkspaceID
+            _ = dockSurface(
+                surfaceID: drag.surfaceID,
+                sourcePaneID: drag.sourcePaneID,
+                sourceWorkspaceID: drag.sourceWorkspaceID,
+                targetPaneID: targetPaneID,
+                targetWorkspaceID: targetWSID,
+                zone: zone
+            )
+        }
+    }
+
+    private static func computeDropZone(point: CGPoint, in rect: CGRect) -> PaneDropZone {
+        if point.y <= rect.minY + VmuxTheme.tabBarHeight + 6 {
+            return .center
+        }
+        let bodyMinY = rect.minY + VmuxTheme.tabBarHeight
+        let bodyHeight = max(rect.height - VmuxTheme.tabBarHeight, 1)
+        let nx = min(max((point.x - rect.minX) / max(rect.width, 1), 0), 1)
+        let ny = min(max((point.y - bodyMinY) / bodyHeight, 0), 1)
+
+        if nx > 0.24 && nx < 0.76 && ny > 0.24 && ny < 0.76 {
+            return .center
+        }
+
+        let dLeft = nx
+        let dRight = 1.0 - nx
+        let dTop = ny
+        let dBottom = 1.0 - ny
+        let minEdge = min(min(dLeft, dRight), min(dTop, dBottom))
+
+        if minEdge == dLeft { return .left }
+        if minEdge == dRight { return .right }
+        if minEdge == dTop { return .top }
+        return .bottom
+    }
+
+    @discardableResult
+    func dockSurface(
+        surfaceID: UUID,
+        sourcePaneID: UUID,
+        sourceWorkspaceID: UUID,
+        targetPaneID: UUID,
+        targetWorkspaceID: UUID,
+        zone: PaneDropZone
+    ) -> UUID? {
+        guard surfaces[surfaceID] != nil,
+              let sourceWS = workspaces.first(where: { $0.id == sourceWorkspaceID }),
+              let targetWS = workspaces.first(where: { $0.id == targetWorkspaceID }),
+              let sourcePG = paneGroups[sourcePaneID],
+              let targetPG = paneGroups[targetPaneID],
+              sourcePG.surfaceIDs.contains(surfaceID) else {
+            return nil
+        }
+
+        if zone == .center {
+            if sourcePaneID == targetPaneID {
+                selectSurface(surfaceID, in: targetPaneID, workspaceID: targetWorkspaceID)
+                return targetPaneID
+            }
+
+            if !detachSurfaceFromSource(
+                surfaceID: surfaceID,
+                sourcePaneID: sourcePaneID,
+                sourceWS: sourceWS,
+                allowCollapseSinglePaneWorkspace: sourceWorkspaceID != targetWorkspaceID
+            ) {
+                return nil
+            }
+
+            if !targetPG.surfaceIDs.contains(surfaceID) {
+                targetPG.surfaceIDs.append(surfaceID)
+            }
+            targetPG.selectedSurfaceID = surfaceID
+            updateSurfaceOwnership(surfaceID: surfaceID, paneID: targetPaneID, workspaceID: targetWorkspaceID)
+            targetWS.focusedPaneID = targetPaneID
+            selectedWorkspaceID = targetWorkspaceID
+            clearAttention(forSurfaceID: surfaceID)
+            recordFocusHistory(workspaceID: targetWorkspaceID, paneID: targetPaneID, surfaceID: surfaceID)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                self?.focusNativeView(forSurfaceID: surfaceID)
+            }
+            savePersistedState()
+            return targetPaneID
+        }
+
+        let direction: SplitDirection = (zone == .left || zone == .right) ? .horizontal : .vertical
+        let insertFirst: Bool = (zone == .left || zone == .top)
+
+        if sourcePaneID == targetPaneID && sourcePG.surfaceIDs.count == 1 {
+            // Lone tab dragged to edge of its own pane: spawn fresh shell on vacated half and dock live surface at target edge.
+            let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+            let replacement = SurfaceModel(
+                shortNumber: surfNum,
+                kind: .terminal,
+                cwd: surfaces[surfaceID]?.cwd ?? NSHomeDirectory()
+            )
+            surfaces[replacement.id] = replacement
+            createTerminalController(for: replacement, paneID: sourcePG.id, workspaceID: targetWorkspaceID)
+            sourcePG.surfaceIDs = [replacement.id]
+            sourcePG.selectedSurfaceID = replacement.id
+
+            let paneNum = nextPaneNum; nextPaneNum += 1
+            let newPane = PaneGroupModel(shortNumber: paneNum, initialSurfaceID: surfaceID)
+            paneGroups[newPane.id] = newPane
+
+            targetWS.zoomedPaneID = nil
+            targetWS.root = targetWS.root.splitting(
+                targetPaneID: targetPaneID,
+                newPaneID: newPane.id,
+                direction: direction,
+                insertFirst: insertFirst
+            )
+            updateSurfaceOwnership(surfaceID: surfaceID, paneID: newPane.id, workspaceID: targetWorkspaceID)
+            targetWS.focusedPaneID = newPane.id
+            selectedWorkspaceID = targetWorkspaceID
+            clearAttention(forSurfaceID: surfaceID)
+            recordFocusHistory(workspaceID: targetWorkspaceID, paneID: newPane.id, surfaceID: surfaceID)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                self?.focusNativeView(forSurfaceID: surfaceID)
+            }
+            savePersistedState()
+            return newPane.id
+        }
+
+        if !detachSurfaceFromSource(
+            surfaceID: surfaceID,
+            sourcePaneID: sourcePaneID,
+            sourceWS: sourceWS,
+            allowCollapseSinglePaneWorkspace: sourceWorkspaceID != targetWorkspaceID
+        ) {
+            return nil
+        }
+
+        let paneNum = nextPaneNum; nextPaneNum += 1
+        let newPane = PaneGroupModel(shortNumber: paneNum, initialSurfaceID: surfaceID)
+        paneGroups[newPane.id] = newPane
+
+        targetWS.zoomedPaneID = nil
+        targetWS.root = targetWS.root.splitting(
+            targetPaneID: targetPaneID,
+            newPaneID: newPane.id,
+            direction: direction,
+            insertFirst: insertFirst
+        )
+        updateSurfaceOwnership(surfaceID: surfaceID, paneID: newPane.id, workspaceID: targetWorkspaceID)
+        targetWS.focusedPaneID = newPane.id
+        selectedWorkspaceID = targetWorkspaceID
+        clearAttention(forSurfaceID: surfaceID)
+        recordFocusHistory(workspaceID: targetWorkspaceID, paneID: newPane.id, surfaceID: surfaceID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            self?.focusNativeView(forSurfaceID: surfaceID)
+        }
+        savePersistedState()
+        return newPane.id
+    }
+
+    @discardableResult
+    func moveSurfaceToWorkspace(
+        surfaceID: UUID,
+        fromPaneID: UUID,
+        fromWorkspaceID: UUID,
+        toWorkspaceID: UUID
+    ) -> UUID? {
+        guard fromWorkspaceID != toWorkspaceID,
+              let toWS = workspaces.first(where: { $0.id == toWorkspaceID }),
+              let targetPG = paneGroups[toWS.focusedPaneID] else {
+            return nil
+        }
+        return dockSurface(
+            surfaceID: surfaceID,
+            sourcePaneID: fromPaneID,
+            sourceWorkspaceID: fromWorkspaceID,
+            targetPaneID: targetPG.id,
+            targetWorkspaceID: toWS.id,
+            zone: .center
+        )
+    }
+
+    private func detachSurfaceFromSource(
+        surfaceID: UUID,
+        sourcePaneID: UUID,
+        sourceWS: WorkspaceModel,
+        allowCollapseSinglePaneWorkspace: Bool
+    ) -> Bool {
+        guard let sourcePG = paneGroups[sourcePaneID],
+              let idx = sourcePG.surfaceIDs.firstIndex(of: surfaceID) else {
+            return false
+        }
+
+        if sourcePG.surfaceIDs.count > 1 {
+            sourcePG.surfaceIDs.remove(at: idx)
+            if sourcePG.selectedSurfaceID == surfaceID {
+                let nextIdx = min(idx, sourcePG.surfaceIDs.count - 1)
+                sourcePG.selectedSurfaceID = sourcePG.surfaceIDs[nextIdx]
+            }
+            return true
+        }
+
+        if sourceWS.paneIDs.count > 1 {
+            sourcePG.surfaceIDs.removeAll { $0 == surfaceID }
+            if let collapsed = sourceWS.root.removing(targetPaneID: sourcePaneID) {
+                sourceWS.root = collapsed
+            }
+            if sourceWS.zoomedPaneID == sourcePaneID {
+                sourceWS.zoomedPaneID = nil
+            }
+            paneGroups.removeValue(forKey: sourcePaneID)
+            paneFramesInWindow.removeValue(forKey: sourcePaneID)
+            if sourceWS.focusedPaneID == sourcePaneID, let nextPane = sourceWS.paneIDs.first {
+                sourceWS.focusedPaneID = nextPane
+            }
+            return true
+        }
+
+        guard allowCollapseSinglePaneWorkspace else { return false }
+
+        if workspaces.count > 1 {
+            sourcePG.surfaceIDs.removeAll { $0 == surfaceID }
+            paneGroups.removeValue(forKey: sourcePaneID)
+            paneFramesInWindow.removeValue(forKey: sourcePaneID)
+            workspaceRowFramesInWindow.removeValue(forKey: sourceWS.id)
+            focusHistory.removeAll { $0.workspaceID == sourceWS.id }
+            focusHistoryIndex = min(focusHistoryIndex, focusHistory.count - 1)
+            workspaces.removeAll { $0.id == sourceWS.id }
+            return true
+        }
+
+        return false
+    }
+
+    private func updateSurfaceOwnership(surfaceID: UUID, paneID: UUID, workspaceID: UUID) {
+        if let term = terminalControllers[surfaceID] {
+            term.paneID = paneID
+            term.workspaceID = workspaceID
+        }
+        for i in notifications.indices where notifications[i].surfaceID == surfaceID {
+            let old = notifications[i]
+            if old.paneID != paneID || old.workspaceID != workspaceID {
+                notifications[i] = VmuxNotification(
+                    id: old.id,
+                    workspaceID: workspaceID,
+                    paneID: paneID,
+                    surfaceID: old.surfaceID,
+                    title: old.title,
+                    body: old.body,
+                    timestamp: old.timestamp,
+                    isRead: old.isRead,
+                    source: old.source
+                )
+            }
+        }
+    }
+
     // MARK: - Focus History (<- and -> in Sidebar Header)
 
     private func recordFocusHistory(workspaceID: UUID, paneID: UUID, surfaceID: UUID) {
@@ -876,9 +1228,10 @@ final class AppStore {
         }
         controller.onNotification = { [weak self] title, body, source in
             guard let self else { return }
-            let resolvedPaneID = self.findPaneID(forSurfaceID: surface.id, in: workspaceID) ?? paneID
+            let resolvedWSID = self.findWorkspaceID(forSurfaceID: surface.id) ?? workspaceID
+            let resolvedPaneID = self.findPaneID(forSurfaceID: surface.id, in: resolvedWSID) ?? paneID
             self.triggerNotification(
-                workspaceID: workspaceID,
+                workspaceID: resolvedWSID,
                 paneID: resolvedPaneID,
                 surfaceID: surface.id,
                 title: title,
@@ -891,8 +1244,9 @@ final class AppStore {
         }
         controller.onFocusRequest = { [weak self] in
             guard let self else { return }
-            if let pid = self.findPaneID(forSurfaceID: surface.id, in: workspaceID) {
-                self.selectSurface(surface.id, in: pid, workspaceID: workspaceID)
+            let resolvedWSID = self.findWorkspaceID(forSurfaceID: surface.id) ?? workspaceID
+            if let pid = self.findPaneID(forSurfaceID: surface.id, in: resolvedWSID) {
+                self.selectSurface(surface.id, in: pid, workspaceID: resolvedWSID)
             }
         }
         terminalControllers[surface.id] = controller
@@ -906,8 +1260,9 @@ final class AppStore {
         }
         controller.onFocusRequest = { [weak self] in
             guard let self else { return }
-            if let pid = self.findPaneID(forSurfaceID: surface.id, in: workspaceID) {
-                self.selectSurface(surface.id, in: pid, workspaceID: workspaceID)
+            let resolvedWSID = self.findWorkspaceID(forSurfaceID: surface.id) ?? workspaceID
+            if let pid = self.findPaneID(forSurfaceID: surface.id, in: resolvedWSID) {
+                self.selectSurface(surface.id, in: pid, workspaceID: resolvedWSID)
             }
         }
         browserControllers[surface.id] = controller
@@ -1736,6 +2091,51 @@ final class AppStore {
                 "surface_id": .string(surf.id.uuidString),
                 "surface_ref": .string("surface:\(surf.shortNumber)"),
                 "kind": .string(surf.kind.rawValue)
+            ]))
+
+        case "dock_surface":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let srcWSID = findWorkspaceID(forSurfaceID: sid),
+                  let srcPaneID = findPaneID(forSurfaceID: sid, in: srcWSID) else {
+                return .failure(id: request.id, error: "Source surface not found")
+            }
+            let targetWS: WorkspaceModel = {
+                if let tw = request.params["target_workspace"] ?? request.params["target-workspace"] ?? request.params["target_workspace_id"],
+                   let resolved = resolveWorkspace(from: ["workspace": tw], allowFallbackToSelected: false) {
+                    return resolved
+                }
+                return workspaces.first(where: { $0.id == srcWSID }) ?? ws
+            }()
+            var targetPaneParams = request.params
+            if let tp = request.params["target_pane"] ?? request.params["target-pane"] ?? request.params["target_pane_id"] {
+                targetPaneParams["pane"] = tp
+            }
+            let targetPaneID = resolvePaneID(from: targetPaneParams, in: targetWS)
+            let zoneStr = (request.params["zone"] ?? "right").lowercased()
+            guard let zone = PaneDropZone(rawValue: zoneStr) else {
+                return .failure(id: request.id, error: "Invalid zone '\(zoneStr)'; expected left|right|top|bottom|center")
+            }
+            guard let dockedPaneID = dockSurface(
+                surfaceID: sid,
+                sourcePaneID: srcPaneID,
+                sourceWorkspaceID: srcWSID,
+                targetPaneID: targetPaneID,
+                targetWorkspaceID: targetWS.id,
+                zone: zone
+            ) else {
+                return .failure(id: request.id, error: "Unable to dock surface into target zone")
+            }
+            let dockedPaneRef = paneGroups[dockedPaneID].map { "pane:\($0.shortNumber)" } ?? ""
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(targetWS.id.uuidString),
+                "pane_id": .string(dockedPaneID.uuidString),
+                "pane_ref": .string(dockedPaneRef),
+                "surface_id": .string(sid.uuidString),
+                "zone": .string(zone.rawValue),
+                "pane_count": .int(targetWS.paneIDs.count)
             ]))
 
         case "send":

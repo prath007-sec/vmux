@@ -10,6 +10,10 @@ enum NavigationDirection: String, Codable, Sendable {
     case left, right, up, down
 }
 
+enum PaneDropZone: String, Codable, Equatable, Sendable {
+    case center, left, right, top, bottom
+}
+
 indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
     case leaf(paneID: UUID)
     case split(id: UUID, direction: SplitDirection, ratio: CGFloat, first: SplitNode, second: SplitNode)
@@ -78,7 +82,12 @@ indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
         }
     }
 
-    func splitting(targetPaneID: UUID, newPaneID: UUID, direction: SplitDirection) -> SplitNode {
+    func splitting(
+        targetPaneID: UUID,
+        newPaneID: UUID,
+        direction: SplitDirection,
+        insertFirst: Bool = false
+    ) -> SplitNode {
         switch self {
         case .leaf(let id):
             if id == targetPaneID {
@@ -86,8 +95,8 @@ indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
                     id: UUID(),
                     direction: direction,
                     ratio: 0.5,
-                    first: .leaf(paneID: id),
-                    second: .leaf(paneID: newPaneID)
+                    first: insertFirst ? .leaf(paneID: newPaneID) : .leaf(paneID: id),
+                    second: insertFirst ? .leaf(paneID: id) : .leaf(paneID: newPaneID)
                 )
             }
             return self
@@ -96,8 +105,8 @@ indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
                 id: id,
                 direction: dir,
                 ratio: ratio,
-                first: first.splitting(targetPaneID: targetPaneID, newPaneID: newPaneID, direction: direction),
-                second: second.splitting(targetPaneID: targetPaneID, newPaneID: newPaneID, direction: direction)
+                first: first.splitting(targetPaneID: targetPaneID, newPaneID: newPaneID, direction: direction, insertFirst: insertFirst),
+                second: second.splitting(targetPaneID: targetPaneID, newPaneID: newPaneID, direction: direction, insertFirst: insertFirst)
             )
         }
     }

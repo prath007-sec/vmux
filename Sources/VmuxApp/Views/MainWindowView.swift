@@ -78,7 +78,13 @@ struct MainWindowView: View {
                     .padding(.bottom, 16)
                 }
             }
+
+            if let drag = store.activeTabDrag {
+                FloatingDraggedTabOverlay(store: store, drag: drag)
+                    .allowsHitTesting(false)
+            }
         }
+        .coordinateSpace(name: "vmuxWindow")
         .background(
             WindowConfigurator { isFS in
                 store.isFullScreen = isFS
@@ -163,6 +169,66 @@ struct MainWindowView: View {
             }
         }
         .background(Color(hex: store.ghosttyConfig.backgroundHex))
+    }
+}
+
+private struct FloatingDraggedTabOverlay: View {
+    let store: AppStore
+    let drag: DraggedTabState
+
+    private var destinationBadge: String? {
+        if let wsID = drag.targetWorkspaceID,
+           let ws = store.workspaces.first(where: { $0.id == wsID }) {
+            return "→ \(store.workspaceDisplayTitle(ws))"
+        }
+        switch drag.targetZone {
+        case .left: return "Split Left"
+        case .right: return "Split Right"
+        case .top: return "Split Top"
+        case .bottom: return "Split Bottom"
+        case .center: return "Merge Tab"
+        case nil: return nil
+        }
+    }
+
+    var body: some View {
+        HStack(spacing: 7) {
+            Image(systemName: drag.kind == .terminal ? "apple.terminal" : "globe")
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(Color(hex: "#3CA0FF"))
+
+            Text(drag.title)
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(.white)
+                .lineLimit(1)
+
+            if let badge = destinationBadge {
+                Text(badge)
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(
+                        Capsule()
+                            .fill(VmuxTheme.activeWorkspaceBlue)
+                    )
+            }
+        }
+        .padding(.horizontal, 11)
+        .padding(.vertical, 7)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color(hex: "#20232A").opacity(0.96))
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .stroke(Color(hex: "#3CA0FF"), lineWidth: 1.5)
+        )
+        .scaleEffect(1.04)
+        .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.55), radius: 10)
+        .shadow(color: .black.opacity(0.55), radius: 18, y: 8)
+        .fixedSize()
+        .position(x: drag.currentPoint.x, y: max(drag.currentPoint.y - 8, 18))
     }
 }
 

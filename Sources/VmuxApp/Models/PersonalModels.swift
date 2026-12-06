@@ -73,6 +73,18 @@ struct SystemResourceSnapshot: Equatable, Sendable {
     let memoryTotalGB: Double
 }
 
+struct DraggedTabState: Equatable, Sendable {
+    let surfaceID: UUID
+    let sourcePaneID: UUID
+    let sourceWorkspaceID: UUID
+    let title: String
+    let kind: SurfaceKind
+    var currentPoint: CGPoint
+    var targetPaneID: UUID?
+    var targetZone: PaneDropZone?
+    var targetWorkspaceID: UUID?
+}
+
 struct PersistedSurface: Codable, Equatable, Sendable {
     let id: UUID
     let kind: SurfaceKind

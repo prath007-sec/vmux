@@ -71,6 +71,11 @@ struct VmuxCLI {
             if params["direction"] == nil, let first = positionals.first {
                 params["direction"] = first
             }
+        case "dock", "move-surface":
+            command = "dock_surface"
+            if params["zone"] == nil, let first = positionals.first {
+                params["zone"] = first
+            }
         case "send":
             command = "send"
             if params["text"] == nil {
@@ -167,13 +172,16 @@ struct VmuxCLI {
                     let k = String(key[..<eq])
                     let v = String(key[key.index(after: eq)...])
                     flags[k] = v
+                    flags[k.replacingOccurrences(of: "-", with: "_")] = v
                 } else if key == "json" {
                     flags["json"] = "true"
                 } else if i + 1 < args.count && !args[i + 1].hasPrefix("--") {
                     flags[key] = args[i + 1]
+                    flags[key.replacingOccurrences(of: "-", with: "_")] = args[i + 1]
                     i += 1
                 } else {
                     flags[key] = "true"
+                    flags[key.replacingOccurrences(of: "-", with: "_")] = "true"
                 }
             } else {
                 positionals.append(arg)
@@ -257,6 +265,7 @@ struct VmuxCLI {
           vmux ssh <user@host> [--command <cmd>]
           vmux new-surface [--type terminal|browser] [--pane <pane:N>] [--url <url>]
           vmux split [right|down] [--type terminal|browser] [--url <url>] [--command <cmd>]
+          vmux dock [left|right|top|bottom|center] [--surface <surface:N>] [--target-pane <pane:N>] [--target-workspace <ws>]
           vmux send <text> [--surface <surface:N>] [--newline false]
           vmux send-key <enter|ctrl-c|esc|tab|up|down> [--surface <surface:N>]
           vmux read-screen [--lines 120] [--surface <surface:N>]

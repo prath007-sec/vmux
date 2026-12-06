@@ -80,7 +80,7 @@ final class OutputRingBuffer: @unchecked Sendable {
 final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcessDelegate {
     let surfaceID: UUID
     var paneID: UUID
-    let workspaceID: UUID
+    var workspaceID: UUID
     let terminalView: VmuxTerminalView
 
     var onTitleChange: ((String) -> Void)?

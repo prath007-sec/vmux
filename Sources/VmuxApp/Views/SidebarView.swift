@@ -464,6 +464,10 @@ private struct SidebarWorkspaceRow: View {
         store.renamingWorkspaceID == workspace.id
     }
 
+    private var isDropTarget: Bool {
+        store.activeTabDrag?.targetWorkspaceID == workspace.id
+    }
+
     var body: some View {
         let title = store.workspaceDisplayTitle(workspace)
         let subtitle = store.workspaceSubtitle(workspace)
@@ -557,20 +561,34 @@ private struct SidebarWorkspaceRow: View {
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 7)
-        .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(
-                    isSelected
-                        ? VmuxTheme.activeWorkspaceBlue
-                        : (isHovering ? VmuxTheme.rowHoverBg : Color.clear)
-                )
-        )
+        .background {
+            GeometryReader { geo in
+                let frame = geo.frame(in: .named("vmuxWindow"))
+                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                    .fill(
+                        isDropTarget
+                            ? VmuxTheme.activeWorkspaceBlue.opacity(0.24)
+                            : (isSelected
+                                ? VmuxTheme.activeWorkspaceBlue
+                                : (isHovering ? VmuxTheme.rowHoverBg : Color.clear))
+                    )
+                    .onAppear { store.reportWorkspaceRowFrame(frame, for: workspace.id) }
+                    .onChange(of: frame) { _, newFrame in store.reportWorkspaceRowFrame(newFrame, for: workspace.id) }
+                    .onDisappear { store.clearWorkspaceRowFrame(for: workspace.id) }
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .stroke(
-                    (!isSelected && attention) ? VmuxTheme.attentionRing : Color.clear,
-                    lineWidth: 1.5
+                    isDropTarget
+                        ? Color(hex: "#3CA0FF")
+                        : ((!isSelected && attention) ? VmuxTheme.attentionRing : Color.clear),
+                    lineWidth: isDropTarget ? 2 : 1.5
                 )
+        )
+        .shadow(
+            color: isDropTarget ? VmuxTheme.activeWorkspaceBlue.opacity(0.85) : .clear,
+            radius: isDropTarget ? 8 : 0
         )
         .contentShape(Rectangle())
         .onTapGesture {
