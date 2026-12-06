@@ -288,12 +288,14 @@ final class AppStore {
         let ws = workspaces[idx]
 
         for pid in ws.paneIDs {
+            paneFramesInWindow.removeValue(forKey: pid)
             if let pg = paneGroups.removeValue(forKey: pid) {
                 for sid in pg.surfaceIDs {
                     destroySurfaceResources(sid)
                 }
             }
         }
+        workspaceRowFramesInWindow.removeValue(forKey: id)
         notifications.removeAll { $0.workspaceID == id }
         focusHistory.removeAll { $0.workspaceID == id }
         focusHistoryIndex = min(focusHistoryIndex, focusHistory.count - 1)
@@ -416,6 +418,11 @@ final class AppStore {
             pg.selectedSurfaceID = pg.surfaceIDs[nextIdx]
         }
         destroySurfaceResources(surfaceID)
+        selectedWorkspaceID = workspaceID
+        if let ws = workspaces.first(where: { $0.id == workspaceID }) {
+            ws.focusedPaneID = paneID
+            recordFocusHistory(workspaceID: workspaceID, paneID: paneID, surfaceID: pg.selectedSurfaceID)
+        }
         focusNativeView(forSurfaceID: pg.selectedSurfaceID)
     }
 
@@ -529,6 +536,7 @@ final class AppStore {
         let fallbackPane = allIDs.first(where: { $0 != paneID })
         if let newRoot = ws.root.removing(targetPaneID: paneID) {
             ws.root = newRoot
+            paneFramesInWindow.removeValue(forKey: paneID)
             if ws.zoomedPaneID == paneID {
                 ws.zoomedPaneID = nil
             }
@@ -540,7 +548,9 @@ final class AppStore {
                     destroySurfaceResources(sid)
                 }
             }
+            selectedWorkspaceID = workspaceID
             if let activePG = paneGroups[ws.focusedPaneID] {
+                recordFocusHistory(workspaceID: workspaceID, paneID: ws.focusedPaneID, surfaceID: activePG.selectedSurfaceID)
                 focusNativeView(forSurfaceID: activePG.selectedSurfaceID)
             }
         }
@@ -907,6 +917,10 @@ final class AppStore {
         if let term = terminalControllers[surfaceID] {
             term.paneID = paneID
             term.workspaceID = workspaceID
+            term.refreshSizeAndDisplay()
+        }
+        if let browser = browserControllers[surfaceID] {
+            browser.paneID = paneID
         }
         for i in notifications.indices where notifications[i].surfaceID == surfaceID {
             let old = notifications[i]
@@ -1203,11 +1217,25 @@ final class AppStore {
 
     // MARK: - Controller Creation & Cleanup
 
-    private func focusNativeView(forSurfaceID surfaceID: UUID) {
+    private func applyNativeFocusNow(forSurfaceID surfaceID: UUID) {
         if let term = terminalControllers[surfaceID] {
             term.focus()
+            term.refreshSizeAndDisplay()
         } else if let browser = browserControllers[surfaceID] {
-            browser.webView.window?.makeFirstResponder(browser.webView)
+            let targetWindow = browser.webView.window ?? NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible })
+            if let targetWindow, browser.webView.window === targetWindow {
+                targetWindow.makeFirstResponder(browser.webView)
+            }
+        }
+    }
+
+    private func focusNativeView(forSurfaceID surfaceID: UUID) {
+        applyNativeFocusNow(forSurfaceID: surfaceID)
+        for delay in [0.04, 0.12] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+                guard let self, self.focusedSurface?.id == surfaceID else { return }
+                self.applyNativeFocusNow(forSurfaceID: surfaceID)
+            }
         }
     }
 
@@ -1253,7 +1281,7 @@ final class AppStore {
     }
 
     private func createBrowserController(for surface: SurfaceModel, paneID: UUID, workspaceID: UUID) {
-        let controller = BrowserPaneController(surfaceID: surface.id, initialURL: surface.urlString)
+        let controller = BrowserPaneController(surfaceID: surface.id, paneID: paneID, initialURL: surface.urlString)
         controller.onMetadataChange = { [weak self] url, title in
             self?.surfaces[surface.id]?.urlString = url
             self?.surfaces[surface.id]?.pageTitle = title
@@ -1955,6 +1983,26 @@ final class AppStore {
                     guard let pg = paneGroups[pid] else { return nil }
                     let surfArr: [JSONValue] = pg.surfaceIDs.compactMap { sid in
                         guard let s = surfaces[sid] else { return nil }
+                        let viewInWindow: Bool
+                        let isFirstResponder: Bool
+                        let viewW: Int
+                        let viewH: Int
+                        if s.kind == .terminal, let term = terminalControllers[sid] {
+                            viewInWindow = term.terminalView.window != nil
+                            isFirstResponder = (term.terminalView.window?.firstResponder === term.terminalView)
+                            viewW = Int(term.terminalView.bounds.width)
+                            viewH = Int(term.terminalView.bounds.height)
+                        } else if s.kind == .browser, let browser = browserControllers[sid] {
+                            viewInWindow = browser.webView.window != nil
+                            isFirstResponder = (browser.webView.window?.firstResponder === browser.webView)
+                            viewW = Int(browser.webView.bounds.width)
+                            viewH = Int(browser.webView.bounds.height)
+                        } else {
+                            viewInWindow = false
+                            isFirstResponder = false
+                            viewW = 0
+                            viewH = 0
+                        }
                         return .object([
                             "id": .string(s.id.uuidString),
                             "ref": .string("surface:\(s.shortNumber)"),
@@ -1963,7 +2011,11 @@ final class AppStore {
                             "cwd": .string(s.cwd),
                             "url": .string(s.urlString),
                             "selected": .bool(pg.selectedSurfaceID == s.id),
-                            "needs_attention": .bool(s.needsAttention)
+                            "needs_attention": .bool(s.needsAttention),
+                            "in_window": .bool(viewInWindow),
+                            "is_first_responder": .bool(isFirstResponder),
+                            "view_width": .int(viewW),
+                            "view_height": .int(viewH)
                         ])
                     }
                     return .object([
@@ -2065,6 +2117,21 @@ final class AppStore {
                 "pane_id": .string(pid.uuidString),
                 "surface_id": .string(surf.id.uuidString),
                 "surface_ref": .string("surface:\(surf.shortNumber)")
+            ]))
+
+        case "close_surface":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let resolvedWSID = findWorkspaceID(forSurfaceID: sid),
+                  let resolvedPaneID = findPaneID(forSurfaceID: sid, in: resolvedWSID) else {
+                return .failure(id: request.id, error: "Surface not found")
+            }
+            closeSurface(sid, in: resolvedPaneID, workspaceID: resolvedWSID)
+            return .success(id: request.id, data: .object([
+                "closed_surface_id": .string(sid.uuidString),
+                "workspace_id": .string(resolvedWSID.uuidString)
             ]))
 
         case "split":

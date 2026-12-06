@@ -14,6 +14,19 @@ enum PaneDropZone: String, Codable, Equatable, Sendable {
     case center, left, right, top, bottom
 }
 
+struct PaneLayoutFrame: Equatable, Identifiable, Sendable {
+    var id: UUID { paneID }
+    let paneID: UUID
+    let rect: CGRect
+}
+
+struct SplitDividerLayout: Equatable, Identifiable, Sendable {
+    let id: UUID
+    let direction: SplitDirection
+    let splitBounds: CGRect
+    let dividerFrame: CGRect
+}
+
 indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
     case leaf(paneID: UUID)
     case split(id: UUID, direction: SplitDirection, ratio: CGFloat, first: SplitNode, second: SplitNode)
@@ -172,6 +185,46 @@ indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
                 return .split(id: id, direction: dir, ratio: clamped, first: first, second: second)
             }
             return self
+        }
+    }
+
+    func computeLayout(in rect: CGRect) -> (panes: [PaneLayoutFrame], dividers: [SplitDividerLayout]) {
+        switch self {
+        case .leaf(let paneID):
+            return ([PaneLayoutFrame(paneID: paneID, rect: rect)], [])
+        case .split(let splitID, let direction, let ratio, let first, let second):
+            let dividerThickness: CGFloat = 1
+            if direction == .horizontal {
+                let usable = max(rect.width - dividerThickness, 2)
+                let firstW = floor(usable * ratio)
+                let secondW = max(usable - firstW, 1)
+                let firstRect = CGRect(x: rect.minX, y: rect.minY, width: firstW, height: rect.height)
+                let divRect = CGRect(x: rect.minX + firstW, y: rect.minY, width: dividerThickness, height: rect.height)
+                let secondRect = CGRect(x: rect.minX + firstW + dividerThickness, y: rect.minY, width: secondW, height: rect.height)
+                let left = first.computeLayout(in: firstRect)
+                let right = second.computeLayout(in: secondRect)
+                return (
+                    left.panes + right.panes,
+                    left.dividers + right.dividers + [
+                        SplitDividerLayout(id: splitID, direction: .horizontal, splitBounds: rect, dividerFrame: divRect)
+                    ]
+                )
+            } else {
+                let usable = max(rect.height - dividerThickness, 2)
+                let firstH = floor(usable * ratio)
+                let secondH = max(usable - firstH, 1)
+                let firstRect = CGRect(x: rect.minX, y: rect.minY, width: rect.width, height: firstH)
+                let divRect = CGRect(x: rect.minX, y: rect.minY + firstH, width: rect.width, height: dividerThickness)
+                let secondRect = CGRect(x: rect.minX, y: rect.minY + firstH + dividerThickness, width: rect.width, height: secondH)
+                let top = first.computeLayout(in: firstRect)
+                let bottom = second.computeLayout(in: secondRect)
+                return (
+                    top.panes + bottom.panes,
+                    top.dividers + bottom.dividers + [
+                        SplitDividerLayout(id: splitID, direction: .vertical, splitBounds: rect, dividerFrame: divRect)
+                    ]
+                )
+            }
         }
     }
 

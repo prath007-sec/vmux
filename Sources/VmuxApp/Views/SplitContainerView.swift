@@ -6,84 +6,83 @@ import WebKit
 struct SplitContainerView: View {
     let store: AppStore
     let workspace: WorkspaceModel
-    let node: SplitNode
 
     var body: some View {
-        switch node {
-        case .leaf(let paneID):
-            if let paneGroup = store.paneGroups[paneID] {
-                PaneGroupView(
-                    store: store,
-                    workspace: workspace,
-                    paneGroup: paneGroup,
-                    isPaneFocused: workspace.focusedPaneID == paneID,
-                    isMultiplePanes: workspace.paneIDs.count > 1
-                )
-            } else {
-                Color.clear
-            }
+        let coordName = "vmuxSplitStage-\(workspace.id.uuidString)"
+        GeometryReader { geo in
+            let safeSize = CGSize(
+                width: max(geo.size.width, 120),
+                height: max(geo.size.height, 80)
+            )
+            let fullRect = CGRect(origin: .zero, size: safeSize)
+            let computed = workspace.root.computeLayout(in: fullRect)
+            let zoomedID = workspace.zoomedPaneID
+            let isMultiple = (zoomedID == nil && computed.panes.count > 1)
 
-        case .split(let splitID, let direction, let ratio, let first, let second):
-            GeometryReader { geo in
-                let totalSize = direction == .horizontal ? geo.size.width : geo.size.height
-                let dividerVisual: CGFloat = 1
-                let usable = max(totalSize - dividerVisual, 1)
-                let firstSize = usable * ratio
-                let secondSize = usable - firstSize
-
-                if direction == .horizontal {
-                    HStack(spacing: 0) {
-                        SplitContainerView(store: store, workspace: workspace, node: first)
-                            .frame(width: firstSize)
-
-                        PaneSplitDivider(direction: .horizontal) { delta in
-                            let newRatio = (firstSize + delta) / usable
-                            store.updateSplitRatio(workspaceID: workspace.id, splitID: splitID, ratio: newRatio)
-                        }
-
-                        SplitContainerView(store: store, workspace: workspace, node: second)
-                            .frame(width: secondSize)
+            ZStack(alignment: .topLeading) {
+                ForEach(computed.panes) { item in
+                    if let paneGroup = store.paneGroups[item.paneID] {
+                        let isVisiblePane = (zoomedID == nil || zoomedID == item.paneID)
+                        let effectiveRect = (zoomedID == item.paneID) ? fullRect : item.rect
+                        PaneGroupView(
+                            store: store,
+                            workspace: workspace,
+                            paneGroup: paneGroup,
+                            isPaneFocused: workspace.focusedPaneID == item.paneID,
+                            isMultiplePanes: isMultiple
+                        )
+                        .frame(width: effectiveRect.width, height: effectiveRect.height)
+                        .offset(x: effectiveRect.minX, y: effectiveRect.minY)
+                        .opacity(isVisiblePane ? 1 : 0)
+                        .allowsHitTesting(isVisiblePane)
                     }
-                } else {
-                    VStack(spacing: 0) {
-                        SplitContainerView(store: store, workspace: workspace, node: first)
-                            .frame(height: firstSize)
+                }
 
-                        PaneSplitDivider(direction: .vertical) { delta in
-                            let newRatio = (firstSize + delta) / usable
-                            store.updateSplitRatio(workspaceID: workspace.id, splitID: splitID, ratio: newRatio)
+                if zoomedID == nil {
+                    ForEach(computed.dividers) { div in
+                        PaneSplitDivider(divider: div, coordinateSpaceName: coordName) { pointInStage in
+                            let newRatio: CGFloat
+                            if div.direction == .horizontal {
+                                newRatio = (pointInStage.x - div.splitBounds.minX) / max(div.splitBounds.width, 1)
+                            } else {
+                                newRatio = (pointInStage.y - div.splitBounds.minY) / max(div.splitBounds.height, 1)
+                            }
+                            store.updateSplitRatio(workspaceID: workspace.id, splitID: div.id, ratio: newRatio)
                         }
-
-                        SplitContainerView(store: store, workspace: workspace, node: second)
-                            .frame(height: secondSize)
                     }
                 }
             }
+            .frame(width: safeSize.width, height: safeSize.height, alignment: .topLeading)
+            .coordinateSpace(name: coordName)
         }
     }
 }
 
 private struct PaneSplitDivider: View {
-    let direction: SplitDirection
-    let onDragDelta: (CGFloat) -> Void
+    let divider: SplitDividerLayout
+    let coordinateSpaceName: String
+    let onDragToPoint: (CGPoint) -> Void
 
     var body: some View {
+        let hitThickness: CGFloat = 6
+        let frameW = divider.direction == .horizontal ? hitThickness : divider.dividerFrame.width
+        let frameH = divider.direction == .vertical ? hitThickness : divider.dividerFrame.height
+        let offsetX = divider.direction == .horizontal ? divider.dividerFrame.minX - (hitThickness - 1) * 0.5 : divider.dividerFrame.minX
+        let offsetY = divider.direction == .vertical ? divider.dividerFrame.minY - (hitThickness - 1) * 0.5 : divider.dividerFrame.minY
+
         ZStack {
             Rectangle()
                 .fill(VmuxTheme.divider)
                 .frame(
-                    width: direction == .horizontal ? 1 : nil,
-                    height: direction == .vertical ? 1 : nil
+                    width: divider.direction == .horizontal ? 1 : nil,
+                    height: divider.direction == .vertical ? 1 : nil
                 )
         }
-        .frame(
-            width: direction == .horizontal ? 5 : nil,
-            height: direction == .vertical ? 5 : nil
-        )
+        .frame(width: frameW, height: frameH)
         .contentShape(Rectangle())
         .onHover { hovering in
             if hovering {
-                if direction == .horizontal {
+                if divider.direction == .horizontal {
                     NSCursor.resizeLeftRight.push()
                 } else {
                     NSCursor.resizeUpDown.push()
@@ -93,12 +92,12 @@ private struct PaneSplitDivider: View {
             }
         }
         .gesture(
-            DragGesture(minimumDistance: 1)
+            DragGesture(minimumDistance: 1, coordinateSpace: .named(coordinateSpaceName))
                 .onChanged { value in
-                    let delta = direction == .horizontal ? value.translation.width : value.translation.height
-                    onDragDelta(delta)
+                    onDragToPoint(value.location)
                 }
         )
+        .offset(x: offsetX, y: offsetY)
     }
 }
 
@@ -444,11 +443,16 @@ private struct SurfaceContentView: View {
         switch surface.kind {
         case .terminal:
             if let controller = store.terminalController(for: surface.id) {
-                TerminalHostView(terminalView: controller.terminalView)
+                TerminalHostView(controller: controller, expectedPaneID: paneGroup.id)
             }
         case .browser:
             if let controller = store.browserController(for: surface.id) {
-                BrowserSurfaceView(store: store, workspace: workspace, controller: controller)
+                BrowserSurfaceView(
+                    store: store,
+                    workspace: workspace,
+                    controller: controller,
+                    expectedPaneID: paneGroup.id
+                )
             }
         }
     }
@@ -456,8 +460,34 @@ private struct SurfaceContentView: View {
 
 final class TerminalBackdropNSView: NSView {
     var fillColor: NSColor = NSColor.fromHex("#141414")
+    weak var hostedTerminalView: TerminalView?
+    var isDismantled: Bool = false
 
     override var isOpaque: Bool { true }
+
+    override func layout() {
+        super.layout()
+        guard !isDismantled, let tv = hostedTerminalView, tv.superview === self else { return }
+        guard bounds.width > 16, bounds.height > 12 else { return }
+        let targetFrame = NSRect(
+            x: 6,
+            y: 2,
+            width: max(bounds.width - 8, 40),
+            height: max(bounds.height - 6, 20)
+        )
+        if tv.frame != targetFrame {
+            tv.frame = targetFrame
+        }
+        tv.needsDisplay = true
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil {
+            needsLayout = true
+            hostedTerminalView?.needsDisplay = true
+        }
+    }
 
     override func draw(_ dirtyRect: NSRect) {
         fillColor.setFill()
@@ -466,38 +496,60 @@ final class TerminalBackdropNSView: NSView {
 }
 
 struct TerminalHostView: NSViewRepresentable {
-    let terminalView: TerminalView
+    let controller: TerminalPaneController
+    let expectedPaneID: UUID
 
     func makeNSView(context: Context) -> TerminalBackdropNSView {
-        let bg = terminalView.nativeBackgroundColor.withAlphaComponent(1.0)
+        let tv = controller.terminalView
+        let bg = tv.nativeBackgroundColor.withAlphaComponent(1.0)
         let container = TerminalBackdropNSView(frame: .zero)
         container.clipsToBounds = true
         container.fillColor = bg
         container.wantsLayer = true
         container.layer?.backgroundColor = bg.cgColor
-        attachTerminal(to: container)
+        if controller.paneID == expectedPaneID {
+            attachTerminal(tv, to: container)
+        }
         return container
     }
 
     func updateNSView(_ nsView: TerminalBackdropNSView, context: Context) {
-        let bg = terminalView.nativeBackgroundColor.withAlphaComponent(1.0)
+        guard !nsView.isDismantled, controller.paneID == expectedPaneID else { return }
+        let tv = controller.terminalView
+        let bg = tv.nativeBackgroundColor.withAlphaComponent(1.0)
         nsView.fillColor = bg
         nsView.layer?.backgroundColor = bg.cgColor
-        if terminalView.superview !== nsView {
-            attachTerminal(to: nsView)
+        if tv.superview !== nsView && (nsView.window != nil || tv.window == nil) {
+            attachTerminal(tv, to: nsView)
+        } else if tv.superview === nsView {
+            nsView.needsLayout = true
         }
     }
 
-    private func attachTerminal(to container: NSView) {
+    static func dismantleNSView(_ nsView: TerminalBackdropNSView, coordinator: ()) {
+        nsView.isDismantled = true
+        if let tv = nsView.hostedTerminalView, tv.superview === nsView {
+            tv.removeFromSuperview()
+        }
+        nsView.hostedTerminalView = nil
+    }
+
+    private func attachTerminal(_ terminalView: TerminalView, to container: TerminalBackdropNSView) {
+        container.hostedTerminalView = terminalView
         terminalView.removeFromSuperview()
-        terminalView.translatesAutoresizingMaskIntoConstraints = false
+        terminalView.translatesAutoresizingMaskIntoConstraints = true
+        if container.bounds.width > 16 && container.bounds.height > 12 {
+            terminalView.frame = NSRect(
+                x: 6,
+                y: 2,
+                width: max(container.bounds.width - 8, 40),
+                height: max(container.bounds.height - 6, 20)
+            )
+        }
         container.addSubview(terminalView)
-        NSLayoutConstraint.activate([
-            terminalView.leadingAnchor.constraint(equalTo: container.leadingAnchor, constant: 6),
-            terminalView.trailingAnchor.constraint(equalTo: container.trailingAnchor, constant: -2),
-            terminalView.topAnchor.constraint(equalTo: container.topAnchor, constant: 4),
-            terminalView.bottomAnchor.constraint(equalTo: container.bottomAnchor, constant: -2),
-        ])
+        container.needsLayout = true
+        terminalView.needsLayout = true
+        terminalView.setNeedsDisplay(terminalView.bounds)
     }
 }
 
@@ -505,6 +557,7 @@ struct BrowserSurfaceView: View {
     let store: AppStore
     let workspace: WorkspaceModel
     @Bindable var controller: BrowserPaneController
+    let expectedPaneID: UUID
 
     var body: some View {
         VStack(spacing: 0) {
@@ -573,35 +626,63 @@ struct BrowserSurfaceView: View {
 
             Rectangle().fill(VmuxTheme.divider).frame(height: 1)
 
-            WebViewHostView(webView: controller.webView)
+            WebViewHostView(controller: controller, expectedPaneID: expectedPaneID)
+        }
+    }
+}
+
+final class WebBackdropNSView: NSView {
+    weak var hostedWebView: WKWebView?
+    var isDismantled: Bool = false
+
+    override func layout() {
+        super.layout()
+        guard !isDismantled, let wv = hostedWebView, wv.superview === self else { return }
+        if bounds.width > 1 && bounds.height > 1 && wv.frame != bounds {
+            wv.frame = bounds
         }
     }
 }
 
 struct WebViewHostView: NSViewRepresentable {
-    let webView: WKWebView
+    let controller: BrowserPaneController
+    let expectedPaneID: UUID
 
-    func makeNSView(context: Context) -> NSView {
-        let container = NSView(frame: .zero)
-        attachWebView(to: container)
+    func makeNSView(context: Context) -> WebBackdropNSView {
+        let container = WebBackdropNSView(frame: .zero)
+        container.clipsToBounds = true
+        if controller.paneID == expectedPaneID {
+            attachWebView(controller.webView, to: container)
+        }
         return container
     }
 
-    func updateNSView(_ nsView: NSView, context: Context) {
-        if webView.superview !== nsView {
-            attachWebView(to: nsView)
+    func updateNSView(_ nsView: WebBackdropNSView, context: Context) {
+        guard !nsView.isDismantled, controller.paneID == expectedPaneID else { return }
+        let wv = controller.webView
+        if wv.superview !== nsView && (nsView.window != nil || wv.window == nil) {
+            attachWebView(wv, to: nsView)
+        } else if wv.superview === nsView {
+            nsView.needsLayout = true
         }
     }
 
-    private func attachWebView(to container: NSView) {
+    static func dismantleNSView(_ nsView: WebBackdropNSView, coordinator: ()) {
+        nsView.isDismantled = true
+        if let wv = nsView.hostedWebView, wv.superview === nsView {
+            wv.removeFromSuperview()
+        }
+        nsView.hostedWebView = nil
+    }
+
+    private func attachWebView(_ webView: WKWebView, to container: WebBackdropNSView) {
+        container.hostedWebView = webView
         webView.removeFromSuperview()
-        webView.translatesAutoresizingMaskIntoConstraints = false
+        webView.translatesAutoresizingMaskIntoConstraints = true
+        if container.bounds.width > 1 && container.bounds.height > 1 {
+            webView.frame = container.bounds
+        }
         container.addSubview(webView)
-        NSLayoutConstraint.activate([
-            webView.leadingAnchor.constraint(equalTo: container.leadingAnchor),
-            webView.trailingAnchor.constraint(equalTo: container.trailingAnchor),
-            webView.topAnchor.constraint(equalTo: container.topAnchor),
-            webView.bottomAnchor.constraint(equalTo: container.bottomAnchor),
-        ])
+        container.needsLayout = true
     }
 }

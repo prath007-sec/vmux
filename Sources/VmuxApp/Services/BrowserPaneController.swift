@@ -7,6 +7,7 @@ import WebKit
 @Observable
 final class BrowserPaneController: NSObject, WKNavigationDelegate {
     let surfaceID: UUID
+    var paneID: UUID
     let webView: WKWebView
 
     var currentURL: String
@@ -20,8 +21,9 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
     var onMetadataChange: ((String, String) -> Void)?
     var onFocusRequest: (() -> Void)?
 
-    init(surfaceID: UUID, initialURL: String = "https://www.google.com") {
+    init(surfaceID: UUID, paneID: UUID, initialURL: String = "https://www.google.com") {
         self.surfaceID = surfaceID
+        self.paneID = paneID
         self.currentURL = initialURL
         self.urlDraft = initialURL
 

@@ -149,23 +149,10 @@ struct MainWindowView: View {
         ZStack {
             ForEach(store.workspaces) { workspace in
                 let isSelected = (store.selectedWorkspace?.id == workspace.id)
-                Group {
-                    if let zoomedID = workspace.zoomedPaneID,
-                       let zoomedPG = store.paneGroups[zoomedID] {
-                        PaneGroupView(
-                            store: store,
-                            workspace: workspace,
-                            paneGroup: zoomedPG,
-                            isPaneFocused: true,
-                            isMultiplePanes: false
-                        )
-                    } else {
-                        SplitContainerView(store: store, workspace: workspace, node: workspace.root)
-                    }
-                }
-                .opacity(isSelected ? 1 : 0)
-                .allowsHitTesting(isSelected)
-                .accessibilityHidden(!isSelected)
+                SplitContainerView(store: store, workspace: workspace)
+                    .opacity(isSelected ? 1 : 0)
+                    .allowsHitTesting(isSelected)
+                    .accessibilityHidden(!isSelected)
             }
         }
         .background(Color(hex: store.ghosttyConfig.backgroundHex))

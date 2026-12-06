@@ -281,7 +281,20 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     }
 
     func focus() {
-        terminalView.window?.makeFirstResponder(terminalView)
+        let targetWindow = terminalView.window ?? NSApp.keyWindow ?? NSApp.windows.first(where: { $0.isVisible })
+        if let targetWindow, terminalView.window === targetWindow {
+            targetWindow.makeFirstResponder(terminalView)
+        }
+        terminalView.needsDisplay = true
+    }
+
+    func refreshSizeAndDisplay() {
+        terminalView.needsLayout = true
+        terminalView.setNeedsDisplay(terminalView.bounds)
+        if process.running, currentCols > 0, currentRows > 0 {
+            var ws = winsize(ws_row: currentRows, ws_col: currentCols, ws_xpixel: 0, ws_ypixel: 0)
+            _ = ioctl(process.childfd, TIOCSWINSZ, &ws)
+        }
     }
 
     func readScreenText(maxLines: Int = 200) -> String {

@@ -66,6 +66,11 @@ struct VmuxCLI {
             if params["type"] == nil, let first = positionals.first {
                 params["type"] = first
             }
+        case "close-surface", "close-tab":
+            command = "close_surface"
+            if params["surface"] == nil, let first = positionals.first {
+                params["surface"] = first
+            }
         case "split":
             command = "split"
             if params["direction"] == nil, let first = positionals.first {
@@ -264,6 +269,7 @@ struct VmuxCLI {
           vmux close-workspace [--workspace <ref>]
           vmux ssh <user@host> [--command <cmd>]
           vmux new-surface [--type terminal|browser] [--pane <pane:N>] [--url <url>]
+          vmux close-surface [<surface:N>] [--workspace <ref>]
           vmux split [right|down] [--type terminal|browser] [--url <url>] [--command <cmd>]
           vmux dock [left|right|top|bottom|center] [--surface <surface:N>] [--target-pane <pane:N>] [--target-workspace <ws>]
           vmux send <text> [--surface <surface:N>] [--newline false]
