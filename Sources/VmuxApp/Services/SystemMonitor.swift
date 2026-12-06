@@ -22,10 +22,11 @@ actor SystemMonitor {
     private var prevIdleTicks: UInt32 = 0
     private var prevNiceTicks: UInt32 = 0
     private var hasPrevCPUSample: Bool = false
+    private var gitCache: [String: (date: Date, branch: String?, dirty: Bool)] = [:]
 
-    func inspect(shellPID: pid_t?, fallbackCWD: String) async -> PaneTelemetry {
+    func inspect(shellPID: pid_t?, fallbackCWD: String, isAppActive: Bool = true) async -> PaneTelemetry {
         let resolvedCWD = shellPID.flatMap { Self.currentWorkingDirectory(for: $0) } ?? fallbackCWD
-        let gitInfo = Self.gitStatus(at: resolvedCWD)
+        let gitInfo = cachedGitStatus(at: resolvedCWD, isAppActive: isAppActive)
         let ports = shellPID.map { Self.listeningPorts(forTreeRootedAt: $0) } ?? []
         return PaneTelemetry(
             cwd: resolvedCWD,
@@ -33,6 +34,20 @@ actor SystemMonitor {
             gitDirty: gitInfo?.dirty ?? false,
             listeningPorts: ports
         )
+    }
+
+    private func cachedGitStatus(at path: String, isAppActive: Bool) -> (branch: String, dirty: Bool)? {
+        let ttl: TimeInterval = isAppActive ? 4.0 : 12.0
+        let now = Date()
+        if let entry = gitCache[path], now.timeIntervalSince(entry.date) < ttl {
+            if let branch = entry.branch {
+                return (branch, entry.dirty)
+            }
+            return nil
+        }
+        let fresh = Self.gitStatus(at: path)
+        gitCache[path] = (now, fresh?.branch, fresh?.dirty ?? false)
+        return fresh
     }
 
     func sampleSystemResources() -> SystemResourceSnapshot {
@@ -200,20 +215,34 @@ actor SystemMonitor {
         }
     }
 
-    private static func processTreePIDs(rootedAt rootPID: pid_t) -> [pid_t] {
+    nonisolated static func descendantPIDs(rootedAt rootPID: pid_t, includeRoot: Bool = true) -> [pid_t] {
         guard rootPID > 0 else { return [] }
-        guard let output = runCommand("/bin/ps", args: ["-axo", "pid=,ppid="]) else {
-            return [rootPID]
+        let estCount = proc_listallpids(nil, 0)
+        guard estCount > 0 else {
+            return includeRoot ? [rootPID] : []
         }
+
+        var pids = [pid_t](repeating: 0, count: Int(estCount) + 64)
+        let actualCount = pids.withUnsafeMutableBufferPointer { buf -> Int32 in
+            guard let base = buf.baseAddress else { return 0 }
+            return proc_listallpids(base, Int32(buf.count * MemoryLayout<pid_t>.stride))
+        }
+        guard actualCount > 0 else {
+            return includeRoot ? [rootPID] : []
+        }
+
         var childrenMap: [pid_t: [pid_t]] = [:]
-        for line in output.split(separator: "\n") {
-            let parts = line.split(whereSeparator: { $0.isWhitespace })
-            if parts.count >= 2,
-               let pid = pid_t(parts[0]),
-               let ppid = pid_t(parts[1]) {
-                childrenMap[ppid, default: []].append(pid)
+        let bsdSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        for i in 0..<min(Int(actualCount), pids.count) {
+            let pid = pids[i]
+            guard pid > 0 else { continue }
+            var info = proc_bsdinfo()
+            let readBytes = proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, bsdSize)
+            if readBytes == bsdSize {
+                childrenMap[pid_t(info.pbi_ppid), default: []].append(pid)
             }
         }
+
         var result: [pid_t] = []
         var queue: [pid_t] = [rootPID]
         var visited: Set<pid_t> = [rootPID]
@@ -225,11 +254,41 @@ actor SystemMonitor {
                 queue.append(child)
             }
         }
-        return result
+        return includeRoot ? result : Array(result.dropFirst())
+    }
+
+    nonisolated static func reapProcessTree(shellPID: pid_t?, childFD: Int32) {
+        if childFD >= 0 {
+            let fgPGID = tcgetpgrp(childFD)
+            if fgPGID > 1 {
+                _ = kill(-fgPGID, SIGHUP)
+            }
+        }
+        guard let rootPID = shellPID, rootPID > 1 else { return }
+        let children = descendantPIDs(rootedAt: rootPID, includeRoot: false)
+        for pid in children.reversed() where pid > 1 {
+            _ = kill(pid, SIGHUP)
+            _ = kill(pid, SIGTERM)
+        }
+        _ = kill(rootPID, SIGHUP)
+
+        if !children.isEmpty {
+            DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 0.25) {
+                for pid in children where pid > 1 {
+                    if kill(pid, 0) == 0 {
+                        _ = kill(pid, SIGKILL)
+                    }
+                }
+            }
+        }
+    }
+
+    private static func processTreePIDs(rootedAt rootPID: pid_t) -> [pid_t] {
+        descendantPIDs(rootedAt: rootPID, includeRoot: true)
     }
 
     private static func deepestChildPID(of rootPID: pid_t) -> pid_t? {
-        let tree = processTreePIDs(rootedAt: rootPID)
+        let tree = descendantPIDs(rootedAt: rootPID, includeRoot: true)
         return tree.last
     }
 

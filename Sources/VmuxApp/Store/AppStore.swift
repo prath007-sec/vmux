@@ -130,6 +130,9 @@ final class AppStore {
     @ObservationIgnored
     private var workspaceRowFramesInWindow: [UUID: CGRect] = [:]
 
+    @ObservationIgnored
+    private var dragEventMonitor: Any? = nil
+
     init() {
         setupNotificationsIfBundled()
         dailyTokensDate = Self.todayDateString()
@@ -611,18 +614,89 @@ final class AppStore {
         workspaceRowFramesInWindow.removeValue(forKey: workspaceID)
     }
 
+    func beginPotentialTabDrag(
+        surface: SurfaceModel,
+        sourcePaneID: UUID,
+        sourceWorkspaceID: UUID,
+        initialPointInWindow: CGPoint
+    ) {
+        endDragMonitor()
+        var hasExceededThreshold = false
+        dragEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDragged, .leftMouseUp, .keyDown]) { [weak self] event in
+            guard let self else { return event }
+            switch event.type {
+            case .keyDown:
+                if event.keyCode == 53 && hasExceededThreshold {
+                    self.endDragMonitor()
+                    self.cancelTabDrag()
+                    return nil
+                }
+                return event
+
+            case .leftMouseDragged:
+                let winH = event.window?.contentView?.bounds.height ?? event.window?.frame.height ?? 800
+                let pt = CGPoint(x: event.locationInWindow.x, y: winH - event.locationInWindow.y)
+                if !hasExceededThreshold {
+                    if hypot(pt.x - initialPointInWindow.x, pt.y - initialPointInWindow.y) < 5 {
+                        return event
+                    }
+                    hasExceededThreshold = true
+                }
+                self.updateTabDrag(
+                    surface: surface,
+                    sourcePaneID: sourcePaneID,
+                    sourceWorkspaceID: sourceWorkspaceID,
+                    pointInWindow: pt
+                )
+                return nil
+
+            case .leftMouseUp:
+                self.endDragMonitor()
+                if hasExceededThreshold {
+                    self.commitTabDrop()
+                } else {
+                    self.selectSurface(surface.id, in: sourcePaneID, workspaceID: sourceWorkspaceID)
+                }
+                return nil
+
+            default:
+                return event
+            }
+        }
+    }
+
+    private func endDragMonitor() {
+        if let monitor = dragEventMonitor {
+            NSEvent.removeMonitor(monitor)
+            dragEventMonitor = nil
+        }
+    }
+
     func updateTabDrag(
         surface: SurfaceModel,
         sourcePaneID: UUID,
         sourceWorkspaceID: UUID,
         pointInWindow: CGPoint
     ) {
+        let previewText: String = {
+            if surface.kind == .terminal, let term = terminalControllers[surface.id] {
+                let recent = term.readScreenText(maxLines: 8)
+                    .split(separator: "\n", omittingEmptySubsequences: true)
+                    .suffix(2)
+                    .map(String.init)
+                    .joined(separator: "\n")
+                if !recent.isEmpty { return recent }
+            }
+            return surface.kind == .browser ? surface.urlString : surface.shortCWD
+        }()
+
         var drag = activeTabDrag ?? DraggedTabState(
             surfaceID: surface.id,
             sourcePaneID: sourcePaneID,
             sourceWorkspaceID: sourceWorkspaceID,
             title: surface.displayTitle,
             kind: surface.kind,
+            previewText: previewText,
             currentPoint: pointInWindow,
             targetPaneID: nil,
             targetZone: nil,
@@ -647,10 +721,15 @@ final class AppStore {
 
         if let ws = selectedWorkspace {
             let visiblePaneIDs = ws.zoomedPaneID.map { [$0] } ?? ws.paneIDs
-            for pid in visiblePaneIDs {
+            let sourceCount = paneGroups[sourcePaneID]?.surfaceIDs.count ?? 0
+            let isSourcePaneCollapsed = (sourceWorkspaceID == ws.id) && (ws.paneIDs.count > 1) && (sourceCount <= 1)
+            let candidatePaneIDs = isSourcePaneCollapsed
+                ? visiblePaneIDs.filter { $0 != sourcePaneID }
+                : visiblePaneIDs
+
+            for pid in candidatePaneIDs {
                 guard let rect = paneFramesInWindow[pid], rect.contains(pointInWindow) else { continue }
                 let zone = Self.computeDropZone(point: pointInWindow, in: rect)
-                let sourceCount = paneGroups[sourcePaneID]?.surfaceIDs.count ?? 0
                 let isNoOpSelfCenter = (pid == sourcePaneID && zone == .center && sourceCount <= 1)
                 if !isNoOpSelfCenter {
                     drag.targetPaneID = pid
@@ -664,10 +743,12 @@ final class AppStore {
     }
 
     func cancelTabDrag() {
+        endDragMonitor()
         activeTabDrag = nil
     }
 
     func commitTabDrop() {
+        endDragMonitor()
         guard let drag = activeTabDrag else { return }
         activeTabDrag = nil
 
@@ -1064,6 +1145,10 @@ final class AppStore {
             && (paneGroups[paneID]?.selectedSurfaceID == surfaceID)
             && NSApp.isActive
 
+        if source == "shell-hook" && isFocusedNow {
+            return
+        }
+
         if let surf = surfaces[surfaceID] {
             surf.needsAttention = !isFocusedNow || source == "cli"
             surf.attentionReason = body.isEmpty ? title : body
@@ -1239,14 +1324,20 @@ final class AppStore {
         }
     }
 
-    private func createTerminalController(for surface: SurfaceModel, paneID: UUID, workspaceID: UUID) {
+    private func createTerminalController(
+        for surface: SurfaceModel,
+        paneID: UUID,
+        workspaceID: UUID,
+        restoredScrollback: String? = nil
+    ) {
         let controller = TerminalPaneController(
             surfaceID: surface.id,
             paneID: paneID,
             workspaceID: workspaceID,
             initialCWD: surface.cwd,
             ghosttyConfig: ghosttyConfig,
-            customCommand: surface.customCommand
+            customCommand: surface.customCommand,
+            restoredScrollback: restoredScrollback
         )
         controller.onTitleChange = { [weak self] title in
             self?.surfaces[surface.id]?.terminalTitle = title
@@ -1390,12 +1481,25 @@ final class AppStore {
                 guard let pg = paneGroups[pid] else { return nil }
                 let persistedSurfaces: [PersistedSurface] = pg.surfaceIDs.compactMap { sid in
                     guard let s = surfaces[sid] else { return nil }
+                    let snapshot: String? = {
+                        guard s.kind == .terminal,
+                              let raw = terminalControllers[sid]?.readScreenText(maxLines: 150) else {
+                            return nil
+                        }
+                        let trimmed = raw.trimmingCharacters(in: .newlines)
+                        guard !trimmed.isEmpty else { return nil }
+                        if trimmed.count > 16_384 {
+                            return String(trimmed.suffix(16_384))
+                        }
+                        return trimmed
+                    }()
                     return PersistedSurface(
                         id: s.id,
                         kind: s.kind,
                         customTitle: s.customTitle,
                         cwd: s.cwd,
-                        urlString: s.urlString
+                        urlString: s.urlString,
+                        scrollbackSnapshot: snapshot
                     )
                 }
                 guard !persistedSurfaces.isEmpty else { return nil }
@@ -1431,24 +1535,53 @@ final class AppStore {
         )
 
         let url = Self.stateFileURL
+        let dir = url.deletingLastPathComponent()
+        let tmpURL = dir.appendingPathComponent("state.json.tmp")
+        let bakURL = dir.appendingPathComponent("state.json.bak")
+        let fm = FileManager.default
         do {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted]
             let data = try encoder.encode(state)
-            try data.write(to: url, options: .atomic)
+            try data.write(to: tmpURL, options: [])
+
+            let fd = Darwin.open(tmpURL.path, O_RDONLY)
+            if fd >= 0 {
+                _ = Darwin.fsync(fd)
+                Darwin.close(fd)
+            }
+
+            if fm.fileExists(atPath: url.path) {
+                try? fm.removeItem(at: bakURL)
+                try? fm.copyItem(at: url, to: bakURL)
+            }
+
+            if Darwin.rename(tmpURL.path, url.path) != 0 {
+                try data.write(to: url, options: .atomic)
+                try? fm.removeItem(at: tmpURL)
+            }
             lastPersistenceSaveDate = Date()
         } catch {
-            // Ignore transient write errors
+            try? fm.removeItem(at: tmpURL)
         }
     }
 
     private func loadPersistedState() -> Bool {
         let url = Self.stateFileURL
-        guard FileManager.default.fileExists(atPath: url.path),
-              let data = try? Data(contentsOf: url),
-              let state = try? JSONDecoder().decode(PersistedAppState.self, from: data),
-              !state.workspaces.isEmpty else {
+        let bakURL = url.deletingLastPathComponent().appendingPathComponent("state.json.bak")
+        let loadedState: PersistedAppState? = {
+            for candidate in [url, bakURL] {
+                if FileManager.default.fileExists(atPath: candidate.path),
+                   let data = try? Data(contentsOf: candidate),
+                   let decoded = try? JSONDecoder().decode(PersistedAppState.self, from: data),
+                   !decoded.workspaces.isEmpty {
+                    return decoded
+                }
+            }
+            return nil
+        }()
+        guard let state = loadedState else {
             return false
         }
 
@@ -1499,7 +1632,12 @@ final class AppStore {
                     builtSurfaceIDs.append(surface.id)
                     switch ps.kind {
                     case .terminal:
-                        createTerminalController(for: surface, paneID: pp.id, workspaceID: pws.id)
+                        createTerminalController(
+                            for: surface,
+                            paneID: pp.id,
+                            workspaceID: pws.id,
+                            restoredScrollback: ps.scrollbackSnapshot
+                        )
                     case .browser:
                         createBrowserController(for: surface, paneID: pp.id, workspaceID: pws.id)
                     }
@@ -1814,13 +1952,21 @@ final class AppStore {
     private func startTelemetryLoop() {
         telemetryTask = Task { [weak self] in
             while !Task.isCancelled {
-                await self?.refreshTelemetry()
-                try? await Task.sleep(for: .seconds(2.0))
+                let isActive = await MainActor.run {
+                    NSApp.isActive && (NSApp.windows.first?.occlusionState.contains(.visible) ?? true)
+                }
+                await self?.refreshTelemetry(isAppActive: isActive)
+                try? await Task.sleep(for: .seconds(isActive ? 2.0 : 8.0))
             }
         }
     }
 
-    private func refreshTelemetry() async {
+    private func refreshTelemetry(isAppActive: Bool = true) async {
+        if socketServer?.isHealthyOnDisk != true {
+            socketServer?.stop()
+            startSocketServer()
+        }
+
         let today = Self.todayDateString()
         if dailyTokensDate != today {
             dailyTokensDate = today
@@ -1841,7 +1987,7 @@ final class AppStore {
         }
 
         for (surfID, pid, fallbackCWD) in snapshots {
-            let telemetry = await SystemMonitor.shared.inspect(shellPID: pid, fallbackCWD: fallbackCWD)
+            let telemetry = await SystemMonitor.shared.inspect(shellPID: pid, fallbackCWD: fallbackCWD, isAppActive: isAppActive)
             guard let surf = surfaces[surfID] else { continue }
             surf.childPID = pid
             if let cwd = telemetry.cwd {
@@ -2203,6 +2349,42 @@ final class AppStore {
                 "surface_id": .string(sid.uuidString),
                 "zone": .string(zone.rawValue),
                 "pane_count": .int(targetWS.paneIDs.count)
+            ]))
+
+        case "simulate_drag":
+            let phase = (request.params["phase"] ?? "move").lowercased()
+            if phase == "cancel" {
+                cancelTabDrag()
+                return .success(id: request.id, data: .object(["active": .bool(false)]))
+            }
+            if phase == "commit" {
+                commitTabDrop()
+                return .success(id: request.id, data: .object([
+                    "active": .bool(activeTabDrag != nil),
+                    "pane_count": .int(selectedWorkspace?.paneIDs.count ?? 0)
+                ]))
+            }
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let surf = surfaces[sid],
+                  let srcWSID = findWorkspaceID(forSurfaceID: sid),
+                  let srcPaneID = findPaneID(forSurfaceID: sid, in: srcWSID) else {
+                return .failure(id: request.id, error: "Surface not found")
+            }
+            let x = Double(request.params["x"] ?? "500") ?? 500
+            let y = Double(request.params["y"] ?? "500") ?? 500
+            updateTabDrag(
+                surface: surf,
+                sourcePaneID: srcPaneID,
+                sourceWorkspaceID: srcWSID,
+                pointInWindow: CGPoint(x: x, y: y)
+            )
+            return .success(id: request.id, data: .object([
+                "active": .bool(activeTabDrag != nil),
+                "target_pane_id": activeTabDrag?.targetPaneID.map { .string($0.uuidString) } ?? .null,
+                "target_zone": activeTabDrag?.targetZone.map { .string($0.rawValue) } ?? .null
             ]))
 
         case "send":

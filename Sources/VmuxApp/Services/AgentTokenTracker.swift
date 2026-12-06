@@ -65,6 +65,7 @@ actor AgentTokenTracker {
     static let shared = AgentTokenTracker()
 
     private var fileCache: [String: CachedLogFile] = [:]
+    private var cachedWorkspaceMap: (dbMtime: Date, dbSize: UInt64, walMtime: Date?, walSize: UInt64, mapping: [String: String])? = nil
 
     private let isoFractionalFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -220,6 +221,24 @@ actor AgentTokenTracker {
 
     private func loadAntigravityWorkspaceMap(dbPath: String) -> [String: String] {
         guard FileManager.default.fileExists(atPath: dbPath) else { return [:] }
+        let dbURL = URL(fileURLWithPath: dbPath)
+        let dbVals = try? dbURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let dbMtime = dbVals?.contentModificationDate ?? .distantPast
+        let dbSize = UInt64(dbVals?.fileSize ?? 0)
+
+        let walURL = URL(fileURLWithPath: dbPath + "-wal")
+        let walVals = try? walURL.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+        let walMtime = walVals?.contentModificationDate
+        let walSize = UInt64(walVals?.fileSize ?? 0)
+
+        if let cached = cachedWorkspaceMap,
+           cached.dbMtime == dbMtime,
+           cached.dbSize == dbSize,
+           cached.walMtime == walMtime,
+           cached.walSize == walSize {
+            return cached.mapping
+        }
+
         var db: OpaquePointer?
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(dbPath, &db, flags, nil) == SQLITE_OK, let db else {
@@ -247,6 +266,7 @@ actor AgentTokenTracker {
                 mapping[cid] = url.standardizedFileURL.path
             }
         }
+        cachedWorkspaceMap = (dbMtime, dbSize, walMtime, walSize, mapping)
         return mapping
     }
 

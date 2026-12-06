@@ -179,43 +179,64 @@ private struct FloatingDraggedTabOverlay: View {
     }
 
     var body: some View {
-        HStack(spacing: 7) {
-            Image(systemName: drag.kind == .terminal ? "apple.terminal" : "globe")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Color(hex: "#3CA0FF"))
+        VStack(alignment: .leading, spacing: 0) {
+            // Mini Tab Header Bar
+            HStack(spacing: 6) {
+                Image(systemName: drag.kind == .terminal ? "apple.terminal" : "globe")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(Color(hex: "#3CA0FF"))
 
-            Text(drag.title)
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(.white)
-                .lineLimit(1)
-
-            if let badge = destinationBadge {
-                Text(badge)
-                    .font(.system(size: 10, weight: .semibold))
+                Text(drag.title)
+                    .font(.system(size: 11.5, weight: .semibold))
                     .foregroundStyle(.white)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(
-                        Capsule()
-                            .fill(VmuxTheme.activeWorkspaceBlue)
-                    )
+                    .lineLimit(1)
+
+                Spacer(minLength: 4)
+
+                if let badge = destinationBadge {
+                    Text(badge)
+                        .font(.system(size: 9.5, weight: .bold))
+                        .foregroundStyle(.white)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(
+                            Capsule()
+                                .fill(VmuxTheme.activeWorkspaceBlue)
+                        )
+                }
             }
+            .padding(.horizontal, 9)
+            .frame(height: 26)
+            .background(Color(hex: "#22252D"))
+
+            Rectangle()
+                .fill(Color(hex: "#3CA0FF").opacity(0.35))
+                .frame(height: 1)
+
+            // Mini Live Content Preview Body
+            Text(drag.previewText)
+                .font(.system(size: 9.5, design: .monospaced))
+                .foregroundStyle(VmuxTheme.textSecondary)
+                .lineLimit(2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(8)
+                .background(Color(hex: "#141414"))
         }
-        .padding(.horizontal, 11)
-        .padding(.vertical, 7)
+        .frame(width: 240)
+        .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .background(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                .fill(Color(hex: "#20232A").opacity(0.96))
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
+                .fill(Color(hex: "#1A1C22").opacity(0.96))
         )
         .overlay(
-            RoundedRectangle(cornerRadius: 7, style: .continuous)
+            RoundedRectangle(cornerRadius: 9, style: .continuous)
                 .stroke(Color(hex: "#3CA0FF"), lineWidth: 1.5)
         )
-        .scaleEffect(1.04)
-        .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.55), radius: 10)
-        .shadow(color: .black.opacity(0.55), radius: 18, y: 8)
+        .scaleEffect(1.02)
+        .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.55), radius: 14)
+        .shadow(color: .black.opacity(0.65), radius: 22, y: 12)
         .fixedSize()
-        .position(x: drag.currentPoint.x, y: max(drag.currentPoint.y - 8, 18))
+        .position(x: drag.currentPoint.x, y: max(drag.currentPoint.y + 26, 32))
     }
 }
 

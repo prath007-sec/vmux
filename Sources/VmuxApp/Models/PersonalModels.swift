@@ -79,6 +79,7 @@ struct DraggedTabState: Equatable, Sendable {
     let sourceWorkspaceID: UUID
     let title: String
     let kind: SurfaceKind
+    let previewText: String
     var currentPoint: CGPoint
     var targetPaneID: UUID?
     var targetZone: PaneDropZone?
@@ -91,6 +92,7 @@ struct PersistedSurface: Codable, Equatable, Sendable {
     let customTitle: String?
     let cwd: String
     let urlString: String
+    var scrollbackSnapshot: String? = nil
 }
 
 struct PersistedPaneGroup: Codable, Equatable, Sendable {

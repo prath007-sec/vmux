@@ -50,6 +50,9 @@ final class VmuxSocketServer {
             throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EADDRINUSE)
         }
 
+        // Enforce owner-only socket permissions (rw-------)
+        _ = chmod(socketPath, mode_t(0o600))
+
         guard listen(fd, 32) == 0 else {
             let err = errno
             close(fd)
@@ -78,6 +81,13 @@ final class VmuxSocketServer {
         acceptSource = nil
         serverFD = -1
         unlink(socketPath)
+    }
+
+    var isHealthyOnDisk: Bool {
+        guard serverFD >= 0 else { return false }
+        var st = stat()
+        guard stat(socketPath, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFSOCK
     }
 
     private func acceptPendingConnections() {

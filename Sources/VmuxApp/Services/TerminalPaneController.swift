@@ -102,7 +102,8 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         workspaceID: UUID,
         initialCWD: String,
         ghosttyConfig: GhosttyUserConfig,
-        customCommand: String? = nil
+        customCommand: String? = nil,
+        restoredScrollback: String? = nil
     ) {
         self.surfaceID = surfaceID
         self.paneID = paneID
@@ -118,7 +119,25 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         }
 
         registerOSCHandlers()
+        if let snapshot = restoredScrollback?.trimmingCharacters(in: .whitespacesAndNewlines), !snapshot.isEmpty {
+            replayScrollbackSnapshot(snapshot)
+        }
         startShell(cwd: initialCWD, customCommand: customCommand)
+    }
+
+    private func replayScrollbackSnapshot(_ snapshot: String) {
+        let recentLines = snapshot
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .suffix(150)
+            .map(String.init)
+        guard !recentLines.isEmpty else { return }
+
+        outputBuffer.append(slice: Array((recentLines.joined(separator: "\n") + "\n").utf8)[...])
+        let dimmed = "\u{001B}[2m"
+            + recentLines.joined(separator: "\r\n")
+            + "\r\n─── Restored previous session ───\u{001B}[0m\r\n"
+        let bytes = Array(dimmed.utf8)
+        terminalView.feed(byteArray: bytes[...])
     }
 
     var shellPID: pid_t? {
@@ -179,6 +198,21 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     private func registerOSCHandlers() {
         oscObservation = terminalView.observeOscEvents(codes: [99]) { [weak self] event in
             guard let payload = String(bytes: event.payload, encoding: .utf8), !payload.isEmpty else { return }
+            if payload.hasPrefix("vmux-cmd;") {
+                let parts = payload.split(separator: ";", maxSplits: 3, omittingEmptySubsequences: false)
+                let exitCode = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
+                let elapsed = parts.count > 2 ? (Int(parts[2]) ?? 0) : 0
+                let cmd = parts.count > 3 ? String(parts[3]) : ""
+                let title = exitCode == 0
+                    ? "Command Finished (\(elapsed)s)"
+                    : "Command Failed (exit \(exitCode) · \(elapsed)s)"
+                let body = cmd.isEmpty ? "Completed in \(elapsed)s" : cmd
+                Task { @MainActor [weak self] in
+                    self?.onNotification?(title, body, "shell-hook")
+                }
+                return
+            }
+
             let parts = payload.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
             let body = parts.count == 2 ? String(parts[1]) : payload
             guard !body.isEmpty else { return }
@@ -222,6 +256,12 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         envDict[VmuxDefaults.workspaceEnvVar] = workspaceID.uuidString
         envDict[VmuxDefaults.paneEnvVar] = paneID.uuidString
         envDict[VmuxDefaults.surfaceEnvVar] = surfaceID.uuidString
+
+        if URL(fileURLWithPath: shell).lastPathComponent == "zsh",
+           let shimDir = Self.ensureZshIntegrationDirectory() {
+            envDict["VMUX_USER_ZDOTDIR"] = envDict["ZDOTDIR"] ?? ""
+            envDict["ZDOTDIR"] = shimDir.path
+        }
 
         let existingPath = envDict["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         let resBinDir = (Bundle.main.resourceURL?.appendingPathComponent("bin").path) ?? ""
@@ -307,7 +347,70 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
 
     func terminate() {
         oscObservation = nil
+        let activeFD: Int32 = process.running ? process.childfd : -1
+        SystemMonitor.reapProcessTree(shellPID: shellPID, childFD: activeFD)
         process.terminate()
+    }
+
+    private static func ensureZshIntegrationDirectory() -> URL? {
+        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        let dir = appSupport.appendingPathComponent("Vmux/shell-integration/zsh", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let files: [(String, String)] = [
+                (".zshenv", """
+                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv"
+                """),
+                (".zprofile", """
+                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile"
+                """),
+                (".zshrc", """
+                if [[ -n "$VMUX_USER_ZDOTDIR" ]]; then
+                  export ZDOTDIR="$VMUX_USER_ZDOTDIR"
+                else
+                  unset ZDOTDIR
+                fi
+                [[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
+
+                typeset -g __vmux_cmd_active=0
+                typeset -g __vmux_cmd_start=0
+                typeset -g __vmux_cmd_text=""
+                __vmux_preexec() {
+                  __vmux_cmd_active=1
+                  __vmux_cmd_start=$SECONDS
+                  __vmux_cmd_text="$1"
+                }
+                __vmux_precmd() {
+                  local exit_code=$?
+                  if (( __vmux_cmd_active == 1 )); then
+                    local elapsed=$(( SECONDS - __vmux_cmd_start ))
+                    __vmux_cmd_active=0
+                    local threshold=${VMUX_NOTIFY_MIN_SECONDS:-10}
+                    if (( elapsed >= threshold )); then
+                      local clean_cmd="${__vmux_cmd_text//[[:cntrl:]]/ }"
+                      clean_cmd="${clean_cmd//;/,}"
+                      clean_cmd="${clean_cmd[1,72]}"
+                      printf '\\e]99;vmux-cmd;%d;%d;%s\\a' "$exit_code" "$elapsed" "$clean_cmd"
+                    fi
+                  fi
+                }
+                autoload -Uz add-zsh-hook
+                add-zsh-hook preexec __vmux_preexec
+                add-zsh-hook precmd __vmux_precmd
+                """),
+                (".zlogin", """
+                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
+                """)
+            ]
+            for (name, body) in files {
+                let target = dir.appendingPathComponent(name)
+                try body.write(to: target, atomically: true, encoding: .utf8)
+            }
+            return dir
+        } catch {
+            return nil
+        }
     }
 
     // MARK: - LocalProcessDelegate

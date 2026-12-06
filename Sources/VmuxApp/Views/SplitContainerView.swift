@@ -9,26 +9,54 @@ struct SplitContainerView: View {
 
     var body: some View {
         let coordName = "vmuxSplitStage-\(workspace.id.uuidString)"
+        let collapsedLiftedPaneID: UUID? = {
+            guard let drag = store.activeTabDrag,
+                  drag.sourceWorkspaceID == workspace.id,
+                  workspace.paneIDs.count > 1,
+                  (store.paneGroups[drag.sourcePaneID]?.surfaceIDs.count ?? 0) <= 1 else {
+                return nil
+            }
+            return drag.sourcePaneID
+        }()
+        let effectiveRoot: SplitNode = {
+            if let liftedID = collapsedLiftedPaneID,
+               let collapsed = workspace.root.removing(targetPaneID: liftedID) {
+                return collapsed
+            }
+            return workspace.root
+        }()
+
         GeometryReader { geo in
             let safeSize = CGSize(
                 width: max(geo.size.width, 120),
                 height: max(geo.size.height, 80)
             )
             let fullRect = CGRect(origin: .zero, size: safeSize)
-            let computed = workspace.root.computeLayout(in: fullRect)
+            let computed = effectiveRoot.computeLayout(in: fullRect)
             let zoomedID = workspace.zoomedPaneID
             let isMultiple = (zoomedID == nil && computed.panes.count > 1)
 
             ZStack(alignment: .topLeading) {
-                ForEach(computed.panes) { item in
-                    if let paneGroup = store.paneGroups[item.paneID] {
-                        let isVisiblePane = (zoomedID == nil || zoomedID == item.paneID)
-                        let effectiveRect = (zoomedID == item.paneID) ? fullRect : item.rect
+                ForEach(workspace.paneIDs, id: \.self) { paneID in
+                    if let paneGroup = store.paneGroups[paneID] {
+                        let isLiftedHidden = (paneID == collapsedLiftedPaneID)
+                        let layoutItem = computed.panes.first(where: { $0.paneID == paneID })
+                        let isVisiblePane = !isLiftedHidden && layoutItem != nil && (zoomedID == nil || zoomedID == paneID)
+                        let fallbackRect = CGRect(
+                            x: 0,
+                            y: 0,
+                            width: max(fullRect.width * 0.5, 240),
+                            height: max(fullRect.height * 0.5, 160)
+                        )
+                        let effectiveRect = isLiftedHidden
+                            ? fallbackRect
+                            : ((zoomedID == paneID) ? fullRect : (layoutItem?.rect ?? fallbackRect))
+
                         PaneGroupView(
                             store: store,
                             workspace: workspace,
                             paneGroup: paneGroup,
-                            isPaneFocused: workspace.focusedPaneID == item.paneID,
+                            isPaneFocused: workspace.focusedPaneID == paneID,
                             isMultiplePanes: isMultiple
                         )
                         .frame(width: effectiveRect.width, height: effectiveRect.height)
@@ -54,6 +82,7 @@ struct SplitContainerView: View {
             }
             .frame(width: safeSize.width, height: safeSize.height, alignment: .topLeading)
             .coordinateSpace(name: coordName)
+            .animation(.interactiveSpring(response: 0.20, dampingFraction: 0.86), value: collapsedLiftedPaneID)
         }
     }
 }
@@ -121,10 +150,15 @@ struct PaneGroupView: View {
                 .frame(height: 1)
 
             // Keep all surfaces in this pane mounted so tab switching is 0ms instant
+            let draggedSurfaceID = store.activeTabDrag?.surfaceID
+            let visibleSurfaceID: UUID = (draggedSurfaceID == paneGroup.selectedSurfaceID && paneGroup.surfaceIDs.count > 1)
+                ? (paneGroup.surfaceIDs.first(where: { $0 != draggedSurfaceID }) ?? paneGroup.selectedSurfaceID)
+                : paneGroup.selectedSurfaceID
+
             ZStack {
                 ForEach(paneGroup.surfaceIDs, id: \.self) { surfaceID in
                     if let surface = store.surfaces[surfaceID] {
-                        let isSelectedSurface = (paneGroup.selectedSurfaceID == surfaceID)
+                        let isSelectedSurface = (visibleSurfaceID == surfaceID)
                         SurfaceContentView(
                             store: store,
                             workspace: workspace,
@@ -252,30 +286,47 @@ private struct SurfaceTabChip: View {
     }
 
     var body: some View {
+        let hideCollapsedChip = (isBeingDragged && paneGroup.surfaceIDs.count > 1)
+
         HStack(spacing: 6) {
-            Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
-                .font(.system(size: 11, weight: .regular))
-                .foregroundStyle(isSelected ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
+            HStack(spacing: 6) {
+                Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(isSelected ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
 
-            if isRenaming {
-                TextField("Tab title", text: $store.renameSurfaceDraft, onCommit: {
-                    store.commitSurfaceRename(surface.id)
-                })
-                .textFieldStyle(.plain)
-                .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(VmuxTheme.textPrimary)
-                .frame(minWidth: 40, maxWidth: 140)
-            } else {
-                Text(surface.displayTitle)
+                if isRenaming {
+                    TextField("Tab title", text: $store.renameSurfaceDraft, onCommit: {
+                        store.commitSurfaceRename(surface.id)
+                    })
+                    .textFieldStyle(.plain)
                     .font(.system(size: 12, weight: .regular))
-                    .foregroundStyle(isSelected ? VmuxTheme.textPrimary : VmuxTheme.textSecondary)
-                    .lineLimit(1)
-            }
+                    .foregroundStyle(VmuxTheme.textPrimary)
+                    .frame(minWidth: 40, maxWidth: 140)
+                } else {
+                    Text(surface.displayTitle)
+                        .font(.system(size: 12, weight: .regular))
+                        .foregroundStyle(isSelected ? VmuxTheme.textPrimary : VmuxTheme.textSecondary)
+                        .lineLimit(1)
+                }
 
-            if surface.needsAttention && !isSelected {
-                Circle()
-                    .fill(VmuxTheme.activeWorkspaceBlue)
-                    .frame(width: 6, height: 6)
+                if surface.needsAttention && !isSelected {
+                    Circle()
+                        .fill(VmuxTheme.activeWorkspaceBlue)
+                        .frame(width: 6, height: 6)
+                }
+            }
+            .contentShape(Rectangle())
+            .overlay {
+                if !isRenaming {
+                    TabDragRegionView { initialPointInWindow in
+                        store.beginPotentialTabDrag(
+                            surface: surface,
+                            sourcePaneID: paneGroup.id,
+                            sourceWorkspaceID: workspace.id,
+                            initialPointInWindow: initialPointInWindow
+                        )
+                    }
+                }
             }
 
             Button {
@@ -294,40 +345,24 @@ private struct SurfaceTabChip: View {
             .buttonStyle(.plain)
             .help("Close Tab (⌘W)")
         }
-        .padding(.leading, 10)
-        .padding(.trailing, 7)
-        .frame(height: VmuxTheme.tabBarHeight)
+        .padding(.leading, hideCollapsedChip ? 0 : 10)
+        .padding(.trailing, hideCollapsedChip ? 0 : 7)
+        .frame(width: hideCollapsedChip ? 0 : nil, height: VmuxTheme.tabBarHeight)
+        .clipped()
         .background(
             isSelected
                 ? VmuxTheme.tabActiveBg
                 : (isHovering ? VmuxTheme.tabHoverBg : VmuxTheme.tabBarBg)
         )
         .overlay(alignment: .trailing) {
-            Rectangle()
-                .fill(VmuxTheme.divider)
-                .frame(width: 1)
+            if !hideCollapsedChip {
+                Rectangle()
+                    .fill(VmuxTheme.divider)
+                    .frame(width: 1)
+            }
         }
-        .opacity(isBeingDragged ? 0.38 : 1.0)
-        .contentShape(Rectangle())
-        .onTapGesture {
-            store.selectSurface(surface.id, in: paneGroup.id, workspaceID: workspace.id)
-        }
-        .gesture(
-            DragGesture(minimumDistance: 5, coordinateSpace: .named("vmuxWindow"))
-                .onChanged { value in
-                    guard !isRenaming else { return }
-                    store.updateTabDrag(
-                        surface: surface,
-                        sourcePaneID: paneGroup.id,
-                        sourceWorkspaceID: workspace.id,
-                        pointInWindow: value.location
-                    )
-                }
-                .onEnded { _ in
-                    guard !isRenaming else { return }
-                    store.commitTabDrop()
-                }
-        )
+        .opacity(isBeingDragged ? 0 : 1)
+        .allowsHitTesting(!hideCollapsedChip)
         .onHover { hovering in
             if hovering {
                 store.hoveredSurfaceID = surface.id
@@ -351,6 +386,42 @@ private struct SurfaceTabChip: View {
                 store.closeSurface(surface.id, in: paneGroup.id, workspaceID: workspace.id)
             }
         }
+    }
+}
+
+private struct TabDragRegionView: NSViewRepresentable {
+    let onMouseDown: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> TabDragRegionNSView {
+        let view = TabDragRegionNSView(frame: .zero)
+        view.onMouseDown = onMouseDown
+        return view
+    }
+
+    func updateNSView(_ nsView: TabDragRegionNSView, context: Context) {
+        nsView.onMouseDown = onMouseDown
+    }
+}
+
+private final class TabDragRegionNSView: NSView {
+    var onMouseDown: ((CGPoint) -> Void)?
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard let window else {
+            super.mouseDown(with: event)
+            return
+        }
+        let winH = window.contentView?.bounds.height ?? window.frame.height
+        let pt = CGPoint(x: event.locationInWindow.x, y: winH - event.locationInWindow.y)
+        onMouseDown?(pt)
+    }
+
+    override func rightMouseDown(with event: NSEvent) {
+        super.rightMouseDown(with: event)
     }
 }
 
