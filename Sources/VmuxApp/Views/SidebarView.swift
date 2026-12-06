@@ -63,8 +63,10 @@ struct TitlebarLeadingControlsView: View {
                     Button("New Workspace") { _ = store.createWorkspace() }
                     Button("New Workspace in Folder…") { store.createWorkspaceChoosingFolder() }
                     Button("New Gemini (agy) Workspace") { store.createGeminiWorkspace() }
+                    Button("Connect SSH / Mosh Workspace… (⇧⌘S)") { store.showSSHConnectSheet = true }
                     Divider()
                     Button("New Terminal Tab") { _ = store.addSurface(kind: .terminal) }
+                    Button("New Immortal Terminal (local-tmux)") { _ = store.createLocalTmuxSurface() }
                     Button("New Gemini (agy) Tab (⇧⌘G)") { store.launchGeminiInCurrentPane() }
                     Button("New Browser Tab") { _ = store.addSurface(kind: .browser) }
                     Button("Open Browser in Split") { store.openBrowserInSplit() }
@@ -566,6 +568,18 @@ private struct SidebarWorkspaceRow: View {
                 }
 
                 Spacer(minLength: 4)
+
+                if let sshHost = workspace.sshHost, !sshHost.isEmpty {
+                    Text((workspace.sshTransport ?? "ssh").uppercased())
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundStyle(isSelected ? .white : Color(hex: "#58A6FF"))
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3.5)
+                                .fill(isSelected ? Color.white.opacity(0.18) : Color(hex: "#58A6FF").opacity(0.18))
+                        )
+                }
 
                 if unread > 0 && !isSelected {
                     Text("\(unread)")

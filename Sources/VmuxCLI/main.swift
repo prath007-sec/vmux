@@ -52,6 +52,16 @@ struct VmuxCLI {
             if params["host"] == nil, let first = positionals.first {
                 params["host"] = first
             }
+        case "ssh-forward":
+            command = "ssh_forward"
+            if params["port"] == nil, let first = positionals.first {
+                params["port"] = first
+            }
+        case "local-tmux":
+            command = "local_tmux"
+            if params["session"] == nil, let first = positionals.first {
+                params["session"] = first
+            }
         case "select", "select-workspace":
             command = "select_workspace"
             if params["workspace"] == nil, let first = positionals.first {
@@ -337,7 +347,9 @@ struct VmuxCLI {
           vmux select-workspace <workspace:N | index | uuid>
           vmux rename-workspace <name> [--workspace <ref>]
           vmux close-workspace [--workspace <ref>]
-          vmux ssh <user@host> [--command <cmd>]
+          vmux ssh <user@host> [--command <cmd>] [--transport ssh|mosh] [--forward <port>]
+          vmux ssh-forward <port> [--workspace <ref>]
+          vmux local-tmux [<session-name>]
           vmux new-surface [--type terminal|browser] [--pane <pane:N>] [--url <url>]
           vmux close-surface [<surface:N>] [--workspace <ref>]
           vmux split [right|down] [--type terminal|browser] [--url <url>] [--command <cmd>]

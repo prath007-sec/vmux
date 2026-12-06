@@ -88,6 +88,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     var onNotification: ((String, String, String) -> Void)?
     var onProcessExit: ((Int32?) -> Void)?
     var onFocusRequest: (() -> Void)?
+    var onFilesDropped: (([URL]) -> Void)?
 
     private var process: LocalProcess!
     private let outputBuffer = OutputRingBuffer()

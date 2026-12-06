@@ -60,6 +60,15 @@ struct VmuxApp: App {
                 }
                 .keyboardShortcut("g", modifiers: [.command, .shift])
 
+                Button("Connect SSH Workspace…") {
+                    store.showSSHConnectSheet = true
+                }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+
+                Button("New Immortal Terminal (local-tmux)") {
+                    _ = store.createLocalTmuxSurface()
+                }
+
                 Divider()
 
                 Button("Settings…") {

@@ -355,3 +355,128 @@ struct SnippetsOverlayView: View {
         }
     }
 }
+
+struct SSHConnectSheetView: View {
+    @Bindable var store: AppStore
+
+    var body: some View {
+        let hosts = SSHWorkspaceService.parseSSHConfig()
+
+        VStack(spacing: 0) {
+            HStack {
+                HStack(spacing: 8) {
+                    Image(systemName: "network")
+                        .font(.system(size: 13))
+                        .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
+                    Text("Connect SSH / Mosh Workspace")
+                        .font(.system(size: 14, weight: .semibold))
+                        .foregroundStyle(VmuxTheme.textPrimary)
+                }
+                Spacer()
+                Button("Close") {
+                    store.showSSHConnectSheet = false
+                }
+                .buttonStyle(.plain)
+                .foregroundStyle(VmuxTheme.textSecondary)
+            }
+            .padding(.horizontal, 16)
+            .padding(.vertical, 12)
+            .background(VmuxTheme.titlebarBg)
+
+            Rectangle().fill(VmuxTheme.divider).frame(height: 1)
+
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("DESTINATION")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(VmuxTheme.textMuted)
+
+                    HStack(spacing: 8) {
+                        TextField("user@host or ~/.ssh/config alias", text: $store.sshHostDraft, onCommit: {
+                            store.submitSSHConnectSheet()
+                        })
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12.5, design: .monospaced))
+                        .foregroundStyle(VmuxTheme.textPrimary)
+                        .padding(.horizontal, 9)
+                        .padding(.vertical, 6)
+                        .background(RoundedRectangle(cornerRadius: 6).fill(VmuxTheme.canvasBg))
+                        .overlay(RoundedRectangle(cornerRadius: 6).stroke(VmuxTheme.divider, lineWidth: 1))
+
+                        Picker("", selection: $store.sshTransportDraft) {
+                            Text("ssh").tag("ssh")
+                            Text("mosh").tag("mosh")
+                        }
+                        .pickerStyle(.segmented)
+                        .frame(width: 120)
+                    }
+                }
+
+                HStack(spacing: 8) {
+                    Text("Forward Remote Port (optional):")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(VmuxTheme.textSecondary)
+
+                    TextField("e.g. 3000", text: $store.sshForwardPortDraft)
+                        .textFieldStyle(.plain)
+                        .font(.system(size: 12, design: .monospaced))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .frame(width: 90)
+                        .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.canvasBg))
+                        .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.divider, lineWidth: 1))
+
+                    Spacer()
+
+                    Button("Connect") {
+                        store.submitSSHConnectSheet()
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(store.sshHostDraft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                }
+
+                if !hosts.isEmpty {
+                    Rectangle().fill(VmuxTheme.divider).frame(height: 1)
+
+                    Text("~/.ssh/config HOSTS")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(VmuxTheme.textMuted)
+
+                    ScrollView {
+                        LazyVStack(spacing: 4) {
+                            ForEach(hosts) { h in
+                                Button {
+                                    store.sshHostDraft = h.alias
+                                    store.submitSSHConnectSheet()
+                                } label: {
+                                    HStack {
+                                        Text(h.alias)
+                                            .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                            .foregroundStyle(VmuxTheme.textPrimary)
+                                        if let hn = h.hostName {
+                                            Text("\(h.user.map { "\($0)@" } ?? "")\(hn)")
+                                                .font(.system(size: 11, design: .monospaced))
+                                                .foregroundStyle(VmuxTheme.textMuted)
+                                        }
+                                        Spacer()
+                                        Text("Connect")
+                                            .font(.system(size: 10.5, weight: .semibold))
+                                            .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
+                                    }
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 6)
+                                    .background(RoundedRectangle(cornerRadius: 6).fill(VmuxTheme.rowHoverBg))
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 190)
+                }
+            }
+            .padding(16)
+        }
+        .frame(width: 470)
+        .background(VmuxTheme.sidebarBg)
+    }
+}

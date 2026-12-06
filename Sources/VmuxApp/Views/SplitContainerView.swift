@@ -546,8 +546,56 @@ final class TerminalBackdropNSView: NSView {
     var fillColor: NSColor = NSColor.fromHex("#141414")
     weak var hostedTerminalView: TerminalView?
     var isDismantled: Bool = false
+    var onFilesDropped: (([URL]) -> Void)?
+    var isDropHighlighted: Bool = false {
+        didSet { needsDisplay = true }
+    }
 
     override var isOpaque: Bool { true }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        registerForDraggedTypes([.fileURL, .png, .tiff])
+    }
+
+    required init?(coder: NSCoder) {
+        super.init(coder: coder)
+        registerForDraggedTypes([.fileURL, .png, .tiff])
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        isDropHighlighted = true
+        return .copy
+    }
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+    }
+
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        true
+    }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        isDropHighlighted = false
+        let pb = sender.draggingPasteboard
+        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+           !urls.isEmpty {
+            onFilesDropped?(urls)
+            return true
+        }
+        if let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
+            let shortID = String(UUID().uuidString.prefix(8)).lowercased()
+            let tmpURL = URL(fileURLWithPath: "/tmp/vmux-drop-\(shortID).png")
+            if let rep = NSBitmapImageRep(data: imgData),
+               let png = rep.representation(using: .png, properties: [:]) {
+                try? png.write(to: tmpURL)
+                onFilesDropped?([tmpURL])
+                return true
+            }
+        }
+        return false
+    }
 
     override func layout() {
         super.layout()
@@ -576,6 +624,12 @@ final class TerminalBackdropNSView: NSView {
     override func draw(_ dirtyRect: NSRect) {
         fillColor.setFill()
         bounds.intersection(dirtyRect).fill()
+        if isDropHighlighted {
+            NSColor.fromHex("#3CA0FF").setStroke()
+            let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 2, dy: 2), xRadius: 4, yRadius: 4)
+            path.lineWidth = 2
+            path.stroke()
+        }
     }
 }
 
@@ -591,6 +645,9 @@ struct TerminalHostView: NSViewRepresentable {
         container.fillColor = bg
         container.wantsLayer = true
         container.layer?.backgroundColor = bg.cgColor
+        container.onFilesDropped = { [weak controller] urls in
+            controller?.onFilesDropped?(urls)
+        }
         if controller.paneID == expectedPaneID {
             attachTerminal(tv, to: container)
         }
@@ -603,6 +660,9 @@ struct TerminalHostView: NSViewRepresentable {
         let bg = tv.nativeBackgroundColor.withAlphaComponent(1.0)
         nsView.fillColor = bg
         nsView.layer?.backgroundColor = bg.cgColor
+        nsView.onFilesDropped = { [weak controller] urls in
+            controller?.onFilesDropped?(urls)
+        }
         if tv.superview !== nsView && (nsView.window != nil || tv.window == nil) {
             attachTerminal(tv, to: nsView)
         } else if tv.superview === nsView {

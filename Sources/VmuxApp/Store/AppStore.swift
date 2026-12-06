@@ -97,6 +97,12 @@ final class AppStore {
     var newSubagentPromptDraft: String = ""
     var statusBannerMessage: String = ""
 
+    // Wave 4: Supercharged SSH, Mosh, Port Tunneling & Immortal local-tmux
+    var showSSHConnectSheet: Bool = false
+    var sshHostDraft: String = ""
+    var sshTransportDraft: String = "ssh"
+    var sshForwardPortDraft: String = ""
+
     var activeCanvasHex: String {
         if themePreset == .matteDark {
             return ghosttyConfig.backgroundHex
@@ -164,6 +170,9 @@ final class AppStore {
 
     @ObservationIgnored
     private var socketServer: VmuxSocketServer?
+
+    @ObservationIgnored
+    private let sshTunnelManager = SSHTunnelManager()
 
     @ObservationIgnored
     private var isNavigatingHistory = false
@@ -343,6 +352,7 @@ final class AppStore {
     func closeWorkspace(_ id: UUID) {
         guard let idx = workspaces.firstIndex(where: { $0.id == id }) else { return }
         let ws = workspaces[idx]
+        sshTunnelManager.stopTunnels(for: id)
         if let snapshot = makePersistedWorkspaceSnapshot(ws) {
             pushClosedHistory(.workspace(snapshot))
         }
@@ -1836,6 +1846,130 @@ final class AppStore {
         selectSurface(targetSurface, in: entry.paneID, workspaceID: entry.workspaceID)
     }
 
+    // MARK: - Wave 4: Supercharged SSH, Mosh, Drag-Drop Upload & local-tmux
+
+    func submitSSHConnectSheet() {
+        let host = sshHostDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !host.isEmpty else { return }
+        let fwdPort = Int(sshForwardPortDraft.trimmingCharacters(in: .whitespacesAndNewlines))
+        _ = createSSHWorkspace(
+            host: host,
+            transport: sshTransportDraft,
+            forwardPort: fwdPort,
+            remoteCommand: nil
+        )
+        sshHostDraft = ""
+        sshForwardPortDraft = ""
+        showSSHConnectSheet = false
+    }
+
+    @discardableResult
+    func createSSHWorkspace(
+        host: String,
+        transport: String = "ssh",
+        forwardPort: Int? = nil,
+        remoteCommand: String? = nil
+    ) -> WorkspaceModel {
+        let useMosh = (transport.lowercased() == "mosh")
+        let cmd: String
+        let resolvedTransport: String
+        if useMosh, let moshPath = SSHWorkspaceService.moshBinaryPath {
+            if let remoteCommand, !remoteCommand.isEmpty {
+                cmd = "\"\(moshPath)\" \(host) -- \(remoteCommand)"
+            } else {
+                cmd = "\"\(moshPath)\" \(host)"
+            }
+            resolvedTransport = "mosh"
+        } else {
+            if useMosh {
+                statusBannerMessage = "mosh not found; falling back to ssh"
+            }
+            cmd = (remoteCommand != nil && !remoteCommand!.isEmpty) ? "ssh -t \(host) \(remoteCommand!)" : "ssh \(host)"
+            resolvedTransport = "ssh"
+        }
+
+        let ws = createWorkspace(customName: host, cwd: NSHomeDirectory(), command: cmd, select: true)
+        ws.sshHost = host
+        ws.sshTransport = resolvedTransport
+        if let forwardPort, forwardPort > 0 {
+            _ = startSSHPortForward(workspaceID: ws.id, remotePort: forwardPort)
+        }
+        recordEvent("ssh.connect", detail: "\(resolvedTransport)://\(host)", workspaceID: ws.id)
+        savePersistedState()
+        return ws
+    }
+
+    @discardableResult
+    func startSSHPortForward(workspaceID: UUID? = nil, remotePort: Int) -> Bool {
+        guard let ws = workspaceID.flatMap({ id in workspaces.first(where: { $0.id == id }) }) ?? selectedWorkspace,
+              let host = ws.sshHost, !host.isEmpty else {
+            return false
+        }
+        let started = sshTunnelManager.startTunnel(workspaceID: ws.id, host: host, remotePort: remotePort)
+        if started {
+            if !ws.forwardedPorts.contains(remotePort) {
+                ws.forwardedPorts.append(remotePort)
+            }
+            recordEvent("ssh.forward", detail: "\(host) localhost:\(remotePort)", workspaceID: ws.id)
+            savePersistedState()
+        }
+        return started
+    }
+
+    func handleDroppedFiles(_ urls: [URL], onSurfaceID surfaceID: UUID) {
+        guard !urls.isEmpty, let controller = terminalControllers[surfaceID] else { return }
+        let wsID = findWorkspaceID(forSurfaceID: surfaceID)
+        let ws = wsID.flatMap { id in workspaces.first(where: { $0.id == id }) }
+
+        if let sshHost = ws?.sshHost, !sshHost.isEmpty {
+            statusBannerMessage = "Uploading \(urls.count) file(s) to \(sshHost)…"
+            Task { @MainActor [weak self, weak controller] in
+                var remotePaths: [String] = []
+                var errors: [String] = []
+                for url in urls {
+                    let result = await SSHWorkspaceService.uploadViaSCP(localURL: url, sshHost: sshHost)
+                    switch result {
+                    case .success(let remotePath):
+                        remotePaths.append(SSHWorkspaceService.shellEscape(remotePath))
+                    case .failure(let err):
+                        errors.append("\(url.lastPathComponent): \(err.localizedDescription)")
+                    }
+                }
+                if !remotePaths.isEmpty {
+                    controller?.sendText(remotePaths.joined(separator: " ") + " ")
+                    self?.statusBannerMessage = "Uploaded \(remotePaths.count) file(s) to \(sshHost):/tmp/"
+                } else if let firstErr = errors.first {
+                    self?.statusBannerMessage = "SCP upload failed: \(firstErr)"
+                }
+            }
+            return
+        }
+
+        let escaped = urls.map { SSHWorkspaceService.shellEscape($0.path) }.joined(separator: " ") + " "
+        controller.sendText(escaped)
+    }
+
+    @discardableResult
+    func createLocalTmuxSurface(
+        in workspaceID: UUID? = nil,
+        sessionName: String? = nil
+    ) -> (surface: SurfaceModel?, session: String, error: String?) {
+        guard let tmuxPath = SSHWorkspaceService.systemTmuxPath else {
+            let msg = "System tmux not found at /opt/homebrew/bin/tmux or /usr/local/bin/tmux"
+            statusBannerMessage = "Install tmux (brew install tmux) to use immortal local-tmux sessions"
+            return (nil, "", msg)
+        }
+        let cleaned = sessionName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let sess = cleaned.isEmpty ? "vmux-\(Int(Date().timeIntervalSince1970) % 100000)" : cleaned
+        let cmd = "\"\(tmuxPath)\" -L vmux new-session -A -s \(SSHWorkspaceService.shellEscape(sess))"
+        let surf = addSurface(in: workspaceID, kind: .terminal, command: cmd, select: true)
+        surf?.customTitle = "♾ \(sess)"
+        surf?.autoResumeCommand = cmd
+        recordEvent("local_tmux.open", detail: sess, workspaceID: workspaceID ?? selectedWorkspaceID)
+        savePersistedState()
+        return (surf, sess, nil)
+    }
+
     // MARK: - Command Palette
 
     func openCommandPalette(mode: CommandPaletteMode) {
@@ -1903,6 +2037,8 @@ final class AppStore {
                 PaletteItem(id: "equalize-splits", title: "Equalize Split Panes", subtitle: "Reset split ratios to 50/50", shortcut: "⌃⌘=", icon: "rectangle.split.2x2", action: { [weak self] in self?.equalizeFocusedSplits() }),
                 PaletteItem(id: "flash-pane", title: "Flash Focused Panel", subtitle: "Briefly highlight the active pane", shortcut: "⇧⌘H", icon: "sparkle", action: { [weak self] in self?.flashFocusedPane() }),
                 PaletteItem(id: "agent-inbox", title: "Open Agent Inbox & Subagents", subtitle: "View spawned subagents, messages & events", shortcut: "⌥⌘A", icon: "cpu", action: { [weak self] in self?.toggleRightSidebar(tab: .agents) }),
+                PaletteItem(id: "ssh-connect", title: "Connect SSH / Mosh Workspace…", subtitle: "Open SSH config picker with port forwarding", shortcut: "⇧⌘S", icon: "network", action: { [weak self] in self?.showSSHConnectSheet = true }),
+                PaletteItem(id: "local-tmux", title: "New Immortal Terminal (local-tmux)", subtitle: "Attach or create persistent tmux session", shortcut: nil, icon: "infinity", action: { [weak self] in _ = self?.createLocalTmuxSurface() }),
                 PaletteItem(id: "fork-ws", title: "Fork Workspace", subtitle: "Clone layout and directory into a new workspace", shortcut: nil, icon: "arrow.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: false) }),
                 PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
@@ -2158,6 +2294,9 @@ final class AppStore {
             if let pid = self.findPaneID(forSurfaceID: surface.id, in: resolvedWSID) {
                 self.selectSurface(surface.id, in: pid, workspaceID: resolvedWSID)
             }
+        }
+        controller.onFilesDropped = { [weak self] urls in
+            self?.handleDroppedFiles(urls, onSurfaceID: surface.id)
         }
         terminalControllers[surface.id] = controller
     }
@@ -2891,6 +3030,7 @@ final class AppStore {
         focusTimerTask?.cancel()
         portToastDismissTask?.cancel()
         socketServer?.stop()
+        sshTunnelManager.stopAll()
         for controller in terminalControllers.values {
             controller.terminate()
         }
@@ -3028,12 +3168,55 @@ final class AppStore {
                 return .failure(id: request.id, error: "Missing SSH destination (e.g. user@host)")
             }
             let remoteCmd = request.params["command"]
-            let sshCmd = remoteCmd != nil ? "ssh -t \(host) \(remoteCmd!)" : "ssh \(host)"
-            let ws = createWorkspace(customName: host, cwd: NSHomeDirectory(), command: sshCmd, select: true)
+            let transport = request.params["transport"] ?? "ssh"
+            let fwd = request.params["forward"].flatMap(Int.init)
+            let ws = createSSHWorkspace(
+                host: host,
+                transport: transport,
+                forwardPort: fwd,
+                remoteCommand: remoteCmd
+            )
             return .success(id: request.id, data: .object([
                 "workspace_id": .string(ws.id.uuidString),
                 "workspace_ref": .string("workspace:\(ws.shortNumber)"),
-                "host": .string(host)
+                "host": .string(host),
+                "transport": .string(ws.sshTransport ?? "ssh"),
+                "forwarded_ports": .array(ws.forwardedPorts.map { .int($0) })
+            ]))
+
+        case "ssh_forward":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let host = ws.sshHost, !host.isEmpty else {
+                return .failure(id: request.id, error: "Workspace is not an SSH workspace")
+            }
+            guard let portStr = request.params["port"], let port = Int(portStr), port > 0 && port <= 65535 else {
+                return .failure(id: request.id, error: "Missing or invalid port")
+            }
+            let started = startSSHPortForward(workspaceID: ws.id, remotePort: port)
+            if !started {
+                return .failure(id: request.id, error: "Failed to start SSH tunnel on port \(port)")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_ref": .string("workspace:\(ws.shortNumber)"),
+                "host": .string(host),
+                "port": .int(port)
+            ]))
+
+        case "local_tmux":
+            let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: false)
+            let result = createLocalTmuxSurface(in: ws?.id, sessionName: request.params["session"])
+            if let err = result.error {
+                return .failure(id: request.id, error: err)
+            }
+            guard let surf = result.surface else {
+                return .failure(id: request.id, error: "Failed to create local-tmux terminal surface")
+            }
+            return .success(id: request.id, data: .object([
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)"),
+                "session": .string(result.session)
             ]))
 
         case "select_workspace":

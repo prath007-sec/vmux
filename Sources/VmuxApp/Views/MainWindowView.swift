@@ -116,6 +116,9 @@ struct MainWindowView: View {
         .sheet(isPresented: $store.showSettingsSheet) {
             SettingsSheetView(store: store)
         }
+        .sheet(isPresented: $store.showSSHConnectSheet) {
+            SSHConnectSheetView(store: store)
+        }
     }
 
     /// Top bar above the terminal/pane area: `[📁 ~]` (plus leading controls if sidebar is hidden)
