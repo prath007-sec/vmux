@@ -421,7 +421,10 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 add-zsh-hook preexec __vmux_preexec
                 add-zsh-hook precmd __vmux_precmd
                 if command -v vmux >/dev/null 2>&1; then
-                  eval "$(vmux completion zsh 2>/dev/null)" || true
+                  if ! (( $+functions[compdef] )); then
+                    autoload -Uz compinit && compinit -C -u 2>/dev/null
+                  fi
+                  eval "$(vmux completion zsh 2>/dev/null)" 2>/dev/null || true
                 fi
                 """),
                 (".zlogin", """

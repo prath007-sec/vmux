@@ -509,7 +509,7 @@ struct VmuxCLI {
     }
 
     private static func printCompletion(shell: String) {
-        let cmds = "ping status current-workspace list-workspaces new-workspace select-workspace rename-workspace close-workspace ssh new-surface close-surface split dock send send-key read-screen notify clear-notifications reopen-closed diff restore-session report-tokens screenshot browser completion"
+        let cmds = "ping status current-workspace list-workspaces new-workspace select-workspace rename-workspace close-workspace ssh ssh-forward local-tmux fork new-surface close-surface split dock send send-key read-screen notify clear-notifications reopen-closed diff restore-session spawn-agent agent-teams msg events hooks report-tokens screenshot browser completion"
         switch shell.lowercased() {
         case "bash":
             print("""
@@ -543,13 +543,24 @@ struct VmuxCLI {
                     'diff:Show changed files and git diff'
                     'reopen-closed:Reopen last closed tab or workspace'
                     'restore-session:Export or import saved workspaces'
+                    'fork:Clone workspace or create git worktree fork'
+                    'spawn-agent:Launch subagent in a split pane'
+                    'agent-teams:Run agent in subagent shim mode'
+                    'msg:Send or inspect inter-agent bus messages'
+                    'events:Show workspace and agent activity events'
+                    'hooks:Install or check vmux subagent skill hooks'
                     'browser:Control built-in browser automation'
-                    'ssh:Connect to remote SSH workspace'
+                    'ssh:Connect to remote SSH or Mosh workspace'
+                    'ssh-forward:Forward a remote port over SSH tunnel'
+                    'local-tmux:Open immortal local-tmux terminal tab'
                     'completion:Generate shell completions'
                 )
                 _describe 'vmux command' commands
             }
-            compdef _vmux vmux
+            if ! (( $+functions[compdef] )); then
+                autoload -Uz compinit && compinit -C -u 2>/dev/null
+            fi
+            (( $+functions[compdef] )) && compdef _vmux vmux
             """)
         }
     }
