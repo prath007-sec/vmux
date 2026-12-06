@@ -3,6 +3,64 @@ import Foundation
 import Observation
 import WebKit
 
+struct BrowserConsoleEntry: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let level: String
+    let message: String
+    let timestamp: Date
+
+    init(id: UUID = UUID(), level: String, message: String, timestamp: Date = Date()) {
+        self.id = id
+        self.level = level
+        self.message = message
+        self.timestamp = timestamp
+    }
+}
+
+struct BrowserNetworkEntry: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let method: String
+    let url: String
+    let status: Int
+    let durationMs: Int
+
+    init(id: UUID = UUID(), method: String, url: String, status: Int, durationMs: Int) {
+        self.id = id
+        self.method = method
+        self.url = url
+        self.status = status
+        self.durationMs = durationMs
+    }
+}
+
+private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
+    weak var owner: BrowserPaneController?
+
+    init(owner: BrowserPaneController) {
+        self.owner = owner
+    }
+
+    func userContentController(_ userContentController: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard let body = message.body as? [String: Any] else { return }
+        let kind = (body["kind"] as? String) ?? ""
+        if kind == "console" {
+            let level = (body["level"] as? String) ?? "log"
+            let text = (body["message"] as? String) ?? ""
+            Task { @MainActor [weak owner] in
+                owner?.recordConsole(level: level, message: text)
+            }
+        } else if kind == "network" {
+            let method = (body["method"] as? String) ?? "GET"
+            let url = (body["url"] as? String) ?? ""
+            let status = (body["status"] as? Int) ?? 0
+            let duration = (body["durationMs"] as? Int) ?? 0
+            Task { @MainActor [weak owner] in
+                owner?.recordNetwork(method: method, url: url, status: status, durationMs: duration)
+            }
+        }
+    }
+}
+
 @MainActor
 @Observable
 final class BrowserPaneController: NSObject, WKNavigationDelegate {
@@ -17,9 +75,14 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
     var canGoForward: Bool = false
     var isLoading: Bool = false
     var addressBarFocusTrigger: Int = 0
+    var showDevDrawer: Bool = false
+    var consoleLogs: [BrowserConsoleEntry] = []
+    var networkLogs: [BrowserNetworkEntry] = []
 
     var onMetadataChange: ((String, String) -> Void)?
     var onFocusRequest: (() -> Void)?
+
+    private var messageProxy: WeakScriptMessageHandler?
 
     init(surfaceID: UUID, paneID: UUID, initialURL: String = "https://www.google.com") {
         self.surfaceID = surfaceID
@@ -29,8 +92,21 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
 
         let config = WKWebViewConfiguration()
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
+        let ucc = WKUserContentController()
+        let observerScript = WKUserScript(
+            source: Self.observerJavaScript,
+            injectionTime: .atDocumentStart,
+            forMainFrameOnly: false
+        )
+        ucc.addUserScript(observerScript)
+        config.userContentController = ucc
+
         self.webView = VmuxWebView(frame: NSRect(x: 0, y: 0, width: 800, height: 600), configuration: config)
         super.init()
+
+        let proxy = WeakScriptMessageHandler(owner: self)
+        self.messageProxy = proxy
+        config.userContentController.add(proxy, name: "vmuxObserver")
 
         if let customWeb = webView as? VmuxWebView {
             customWeb.onMouseFocus = { [weak self] in
@@ -43,6 +119,25 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
         navigate(to: initialURL)
     }
 
+    func recordConsole(level: String, message: String) {
+        consoleLogs.append(BrowserConsoleEntry(level: level, message: message))
+        if consoleLogs.count > 250 {
+            consoleLogs.removeFirst(consoleLogs.count - 250)
+        }
+    }
+
+    func recordNetwork(method: String, url: String, status: Int, durationMs: Int) {
+        networkLogs.append(BrowserNetworkEntry(method: method, url: url, status: status, durationMs: durationMs))
+        if networkLogs.count > 250 {
+            networkLogs.removeFirst(networkLogs.count - 250)
+        }
+    }
+
+    func clearTelemetry() {
+        consoleLogs.removeAll()
+        networkLogs.removeAll()
+    }
+
     func focusAddressBar() {
         addressBarFocusTrigger &+= 1
     }
@@ -52,7 +147,7 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
         guard !trimmed.isEmpty else { return }
 
         let normalized: String
-        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("about:") || trimmed.hasPrefix("file://") {
+        if trimmed.hasPrefix("http://") || trimmed.hasPrefix("https://") || trimmed.hasPrefix("about:") || trimmed.hasPrefix("file://") || trimmed.hasPrefix("data:") {
             normalized = trimmed
         } else if trimmed.hasPrefix("localhost") || trimmed.hasPrefix("127.0.0.1") || trimmed.hasPrefix(":") {
             normalized = trimmed.hasPrefix(":") ? "http://localhost\(trimmed)" : "http://\(trimmed)"
@@ -89,6 +184,149 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
         return "null"
     }
 
+    // MARK: - agent-browser DOM Automation
+
+    func domSnapshot() async throws -> String {
+        let js = """
+        (function() {
+            const els = document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], h1, h2, h3');
+            let lines = [];
+            let idx = 1;
+            for (const el of els) {
+                const rect = el.getBoundingClientRect();
+                if (rect.width === 0 && rect.height === 0) continue;
+                const ref = 'e' + idx;
+                idx++;
+                el.setAttribute('data-vmux-ref', ref);
+                const tag = el.tagName.toLowerCase();
+                const role = el.getAttribute('role') || tag;
+                const rawText = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 72);
+                const val = (typeof el.value === 'string' && el.value.length > 0) ? (' value="' + el.value.slice(0, 48) + '"') : '';
+                const href = (tag === 'a' && el.getAttribute('href')) ? (' href="' + el.getAttribute('href').slice(0, 64) + '"') : '';
+                lines.push('@' + ref + ' [' + role + '] "' + rawText.replace(/"/g, "'") + '"' + val + href);
+                if (idx > 150) break;
+            }
+            return lines.join('\\n');
+        })()
+        """
+        return try await evaluateJavaScript(js)
+    }
+
+    func clickElement(_ target: String) async throws -> String {
+        let escaped = Self.jsSingleQuoteEscape(target)
+        let js = """
+        (function() {
+            const raw = '\(escaped)';
+            const sel = raw.startsWith('@') ? ('[data-vmux-ref="' + raw.slice(1) + '"]') : raw;
+            const el = document.querySelector(sel);
+            if (!el) return 'NOT_FOUND:' + raw;
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+            el.focus();
+            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
+            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
+            el.click();
+            return 'CLICKED:' + raw;
+        })()
+        """
+        return try await evaluateJavaScript(js)
+    }
+
+    func fillElement(_ target: String, value: String) async throws -> String {
+        let escTarget = Self.jsSingleQuoteEscape(target)
+        let escValue = Self.jsSingleQuoteEscape(value)
+        let js = """
+        (function() {
+            const raw = '\(escTarget)';
+            const val = '\(escValue)';
+            const sel = raw.startsWith('@') ? ('[data-vmux-ref="' + raw.slice(1) + '"]') : raw;
+            const el = document.querySelector(sel);
+            if (!el) return 'NOT_FOUND:' + raw;
+            el.scrollIntoView({ block: 'center', inline: 'center' });
+            el.focus();
+            if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
+                const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
+                const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
+                if (desc && desc.set) {
+                    desc.set.call(el, val);
+                } else {
+                    el.value = val;
+                }
+            } else if (el.isContentEditable) {
+                el.textContent = val;
+            } else {
+                el.value = val;
+            }
+            el.dispatchEvent(new Event('input', { bubbles: true }));
+            el.dispatchEvent(new Event('change', { bubbles: true }));
+            return 'FILLED:' + raw;
+        })()
+        """
+        return try await evaluateJavaScript(js)
+    }
+
+    func capturePNG(to path: String) async throws {
+        let config = WKSnapshotConfiguration()
+        let image = try await webView.takeSnapshot(configuration: config)
+        guard let tiff = image.tiffRepresentation,
+              let rep = NSBitmapImageRep(data: tiff),
+              let png = rep.representation(using: .png, properties: [:]) else {
+            throw NSError(domain: "VmuxBrowser", code: 1, userInfo: [NSLocalizedDescriptionKey: "Failed to encode browser snapshot PNG"])
+        }
+        try png.write(to: URL(fileURLWithPath: path))
+    }
+
+    private static func jsSingleQuoteEscape(_ input: String) -> String {
+        input
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "'", with: "\\'")
+            .replacingOccurrences(of: "\n", with: "\\n")
+            .replacingOccurrences(of: "\r", with: "\\r")
+    }
+
+    private static let observerJavaScript: String = """
+    (function() {
+        if (window.__vmuxObserverInstalled) return;
+        window.__vmuxObserverInstalled = true;
+        function post(obj) {
+            try { window.webkit.messageHandlers.vmuxObserver.postMessage(obj); } catch (_) {}
+        }
+        function formatArgs(args) {
+            return Array.from(args).map(function(a) {
+                if (typeof a === 'string') return a;
+                try { return JSON.stringify(a); } catch (_) { return String(a); }
+            }).join(' ').slice(0, 500);
+        }
+        ['log', 'warn', 'error'].forEach(function(lvl) {
+            const orig = console[lvl];
+            console[lvl] = function() {
+                post({ kind: 'console', level: lvl, message: formatArgs(arguments) });
+                if (orig) return orig.apply(console, arguments);
+            };
+        });
+        window.addEventListener('error', function(e) {
+            post({ kind: 'console', level: 'error', message: (e.message || 'Uncaught error') });
+        });
+        window.addEventListener('unhandledrejection', function(e) {
+            post({ kind: 'console', level: 'error', message: 'UnhandledRejection: ' + String(e.reason) });
+        });
+        const origFetch = window.fetch;
+        if (origFetch) {
+            window.fetch = function(input, init) {
+                const start = Date.now();
+                const method = (init && init.method) ? String(init.method).toUpperCase() : 'GET';
+                const url = (typeof input === 'string') ? input : (input && input.url ? input.url : '');
+                return origFetch.apply(this, arguments).then(function(resp) {
+                    post({ kind: 'network', method: method, url: url.slice(0, 300), status: resp.status || 0, durationMs: Date.now() - start });
+                    return resp;
+                }).catch(function(err) {
+                    post({ kind: 'network', method: method, url: url.slice(0, 300), status: 0, durationMs: Date.now() - start });
+                    throw err;
+                });
+            };
+        }
+    })();
+    """
+
     // MARK: - WKNavigationDelegate
 
     func webView(_ webView: WKWebView, didStartProvisionalNavigation navigation: WKNavigation!) {
@@ -103,11 +341,13 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
 
     func webView(_ webView: WKWebView, didFail navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        recordConsole(level: "error", message: error.localizedDescription)
         syncState()
     }
 
     func webView(_ webView: WKWebView, didFailProvisionalNavigation navigation: WKNavigation!, withError error: Error) {
         isLoading = false
+        recordConsole(level: "error", message: error.localizedDescription)
         syncState()
     }
 

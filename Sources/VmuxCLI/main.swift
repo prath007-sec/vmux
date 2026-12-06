@@ -133,10 +133,42 @@ struct VmuxCLI {
                 if params["js"] == nil, positionals.count >= 2 {
                     params["js"] = positionals.dropFirst().joined(separator: " ")
                 }
+            case "snapshot":
+                command = "browser_snapshot"
+            case "click":
+                command = "browser_click"
+                if params["target"] == nil, positionals.count >= 2 {
+                    params["target"] = positionals[1]
+                }
+            case "fill", "type":
+                command = "browser_fill"
+                if params["target"] == nil, positionals.count >= 2 {
+                    params["target"] = positionals[1]
+                }
+                if params["value"] == nil, positionals.count >= 3 {
+                    params["value"] = positionals.dropFirst(2).joined(separator: " ")
+                }
+            case "console":
+                command = "browser_console"
+            case "network":
+                command = "browser_network"
+            case "screenshot":
+                command = "browser_screenshot"
+                if params["path"] == nil, positionals.count >= 2 {
+                    params["path"] = positionals[1]
+                }
+            case "back":
+                command = "browser_back"
+            case "forward":
+                command = "browser_forward"
             default:
                 command = "browser_open"
                 params["url"] = action
             }
+        case "completion":
+            let shell = positionals.first ?? "zsh"
+            printCompletion(shell: shell)
+            exit(0)
         default:
             fputs("Unknown command: \(subcommand)\n", stderr)
             printUsage()
@@ -291,9 +323,60 @@ struct VmuxCLI {
           vmux restore-session --export <path> | --from <path>
           vmux report-tokens --tokens <int> [--context <pct>] [--model <str>]
           vmux browser open <url>
-          vmux browser reload
-          vmux browser url
-          vmux browser eval <javascript>
+          vmux browser snapshot
+          vmux browser click <@ref|selector>
+          vmux browser fill <@ref|selector> <value>
+          vmux browser console [--clear]
+          vmux browser network [--clear]
+          vmux browser screenshot [<path>]
+          vmux browser back | forward | reload | url | eval <javascript>
+          vmux completion zsh|bash|fish
         """)
+    }
+
+    private static func printCompletion(shell: String) {
+        let cmds = "ping status current-workspace list-workspaces new-workspace select-workspace rename-workspace close-workspace ssh new-surface close-surface split dock send send-key read-screen notify clear-notifications reopen-closed diff restore-session report-tokens screenshot browser completion"
+        switch shell.lowercased() {
+        case "bash":
+            print("""
+            _vmux_complete() {
+                local cur="${COMP_WORDS[COMP_CWORD]}"
+                COMPREPLY=( $(compgen -W "\(cmds)" -- "$cur") )
+            }
+            complete -F _vmux_complete vmux
+            """)
+        case "fish":
+            for c in cmds.split(separator: " ") {
+                print("complete -c vmux -f -a '\(c)'")
+            }
+        default:
+            print("""
+            #compdef vmux
+            _vmux() {
+                local -a commands
+                commands=(
+                    'status:Show active workspace and token usage'
+                    'list-workspaces:List all workspaces and panes'
+                    'new-workspace:Create a new workspace'
+                    'new-surface:Add a terminal or browser tab'
+                    'close-surface:Close a tab or pane'
+                    'split:Split focused pane right or down'
+                    'dock:Move surface to left/right/top/bottom/center'
+                    'send:Send text to a terminal'
+                    'send-key:Send special key'
+                    'read-screen:Read terminal output buffer'
+                    'notify:Send notification and ring pane'
+                    'diff:Show changed files and git diff'
+                    'reopen-closed:Reopen last closed tab or workspace'
+                    'restore-session:Export or import saved workspaces'
+                    'browser:Control built-in browser automation'
+                    'ssh:Connect to remote SSH workspace'
+                    'completion:Generate shell completions'
+                )
+                _describe 'vmux command' commands
+            }
+            compdef _vmux vmux
+            """)
+        }
     }
 }

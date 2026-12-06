@@ -62,6 +62,18 @@ struct VmuxApp: App {
 
                 Divider()
 
+                Button("Settings…") {
+                    store.showSettingsSheet = true
+                }
+                .keyboardShortcut(",", modifiers: .command)
+
+                Button("Reload Configuration") {
+                    store.reloadConfiguration()
+                }
+                .keyboardShortcut(",", modifiers: [.command, .shift])
+
+                Divider()
+
                 Button("Command Palette…") {
                     store.openCommandPalette(mode: .allCommands)
                 }
@@ -170,6 +182,16 @@ struct VmuxApp: App {
                     store.focusAddressBarIfBrowser()
                 }
                 .keyboardShortcut("l", modifiers: .command)
+
+                Button("Browser Back") {
+                    store.browserBackIfFocused()
+                }
+                .keyboardShortcut("[", modifiers: .command)
+
+                Button("Browser Forward") {
+                    store.browserForwardIfFocused()
+                }
+                .keyboardShortcut("]", modifiers: .command)
 
                 Divider()
 

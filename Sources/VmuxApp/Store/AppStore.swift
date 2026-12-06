@@ -79,6 +79,23 @@ final class AppStore {
     var groupingWorkspaceID: UUID? = nil
     var groupNameDraft: String = ""
 
+    // Wave 2: Settings, Themes, vmux.json Config & Bookmarks
+    var showSettingsSheet: Bool = false
+    var themePreset: VmuxThemePreset = .matteDark
+    var autoResumeAgents: Bool = false
+    var notifyMinSeconds: Int = 10
+    var defaultBrowserURL: String = "https://www.google.com"
+    var defaultSSHTransport: String = "ssh"
+    var browserBookmarks: [BrowserBookmarkItem] = []
+    var globalUserCommands: [VmuxProjectCommand] = []
+
+    var activeCanvasHex: String {
+        if themePreset == .matteDark {
+            return ghosttyConfig.backgroundHex
+        }
+        return themePreset.canvasHex
+    }
+
     @ObservationIgnored
     var closedHistory: [ClosedItemEntry] = []
 
@@ -168,6 +185,7 @@ final class AppStore {
             setupDefaultsForFreshLaunch()
             _ = createWorkspace(customName: nil, cwd: NSHomeDirectory(), select: true)
         }
+        reloadConfiguration()
         refreshRunningApps()
         startTelemetryLoop()
         startFocusTimerLoop()
@@ -1462,6 +1480,111 @@ final class AppStore {
         }
     }
 
+    // MARK: - Wave 2: Configuration, Theme Presets, Bookmarks & Browser Navigation
+
+    func reloadConfiguration() {
+        let cfg = VmuxConfigService.loadGlobalConfig()
+        if let presetRaw = cfg.themePreset, let preset = VmuxThemePreset(rawValue: presetRaw) {
+            themePreset = preset
+        }
+        if let cmd = cfg.agentCommand, !cmd.isEmpty {
+            agentCommand = cmd
+        }
+        if let autoRes = cfg.autoResumeAgents {
+            autoResumeAgents = autoRes
+        }
+        if let minSec = cfg.notifyMinSeconds, minSec >= 1 {
+            notifyMinSeconds = minSec
+        }
+        if let url = cfg.defaultBrowserURL, !url.isEmpty {
+            defaultBrowserURL = url
+        }
+        if let transport = cfg.defaultSSHTransport, !transport.isEmpty {
+            defaultSSHTransport = transport
+        }
+        globalUserCommands = cfg.commands ?? []
+    }
+
+    func setThemePreset(_ preset: VmuxThemePreset) {
+        themePreset = preset
+        let bg = NSColor.fromHex(preset == .matteDark ? ghosttyConfig.backgroundHex : preset.canvasHex)
+        for controller in terminalControllers.values {
+            controller.terminalView.nativeBackgroundColor = bg.withAlphaComponent(0.999)
+            controller.refreshSizeAndDisplay()
+        }
+    }
+
+    func activeProjectCommands() -> [VmuxProjectCommand] {
+        let cwd = focusedSurface?.cwd ?? NSHomeDirectory()
+        return VmuxConfigService.loadProjectCommands(in: cwd) + globalUserCommands
+    }
+
+    func runProjectCommand(_ item: VmuxProjectCommand) {
+        let target = (item.target ?? "current").lowercased()
+        switch target {
+        case "tab":
+            _ = addSurface(kind: .terminal, command: item.command, select: true)
+        case "right":
+            _ = splitFocusedPane(direction: .horizontal, kind: .terminal, command: item.command)
+        case "down":
+            _ = splitFocusedPane(direction: .vertical, kind: .terminal, command: item.command)
+        default:
+            if let surf = focusedSurface, surf.kind == .terminal,
+               let term = terminalControllers[surf.id] {
+                term.sendText(item.command + "\n")
+                focusNativeView(forSurfaceID: surf.id)
+            } else {
+                _ = addSurface(kind: .terminal, command: item.command, select: true)
+            }
+        }
+    }
+
+    func openOrCreateGlobalConfig() {
+        let url = VmuxConfigService.globalConfigURL
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? VmuxConfigService.createStarterConfig(at: url, isProject: false)
+        }
+        _ = addSurface(kind: .terminal, command: "${EDITOR:-nano} \"\(url.path)\"", select: true)
+    }
+
+    func createProjectConfigInFocusedWorkspace() {
+        let cwd = focusedSurface?.cwd ?? NSHomeDirectory()
+        let url = URL(fileURLWithPath: cwd).appendingPathComponent("vmux.json")
+        if !FileManager.default.fileExists(atPath: url.path) {
+            try? VmuxConfigService.createStarterConfig(at: url, isProject: true)
+        }
+        reloadConfiguration()
+    }
+
+    func importBookmarksViaPicker() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = false
+        panel.canChooseFiles = true
+        panel.allowedContentTypes = [.html]
+        panel.prompt = "Import Bookmarks"
+        if panel.runModal() == .OK, let url = panel.url {
+            let imported = VmuxConfigService.parseHTMLBookmarks(from: url)
+            if !imported.isEmpty {
+                browserBookmarks = imported
+            }
+        }
+    }
+
+    func browserBackIfFocused() {
+        guard let surf = focusedSurface, surf.kind == .browser else { return }
+        browserControllers[surf.id]?.goBack()
+    }
+
+    func browserForwardIfFocused() {
+        guard let surf = focusedSurface, surf.kind == .browser else { return }
+        browserControllers[surf.id]?.goForward()
+    }
+
+    func reloadBrowserIfFocused() {
+        guard let surf = focusedSurface, surf.kind == .browser else { return }
+        browserControllers[surf.id]?.reload()
+    }
+
     // MARK: - Focus History (<- and -> in Sidebar Header)
 
     private func recordFocusHistory(workspaceID: UUID, paneID: UUID, surfaceID: UUID) {
@@ -1536,6 +1659,18 @@ final class AppStore {
         }
 
         if commandPaletteMode == .allCommands {
+            let projectPalette = activeProjectCommands().map { cmd in
+                PaletteItem(
+                    id: "proj-\(cmd.id)",
+                    title: "Run: \(cmd.name)",
+                    subtitle: "\(cmd.command) (\(cmd.target ?? "current"))",
+                    shortcut: nil,
+                    icon: "terminal.fill",
+                    action: { [weak self] in self?.runProjectCommand(cmd) }
+                )
+            }
+            items.append(contentsOf: projectPalette)
+
             let cmds: [PaletteItem] = [
                 PaletteItem(id: "new-ws", title: "New Workspace", subtitle: "Create a new workspace", shortcut: "⌘N", icon: "plus.rectangle", action: { [weak self] in _ = self?.createWorkspace() }),
                 PaletteItem(id: "new-ws-dir", title: "New Workspace in Folder…", subtitle: "Pick a working directory", shortcut: nil, icon: "folder.badge.plus", action: { [weak self] in self?.createWorkspaceChoosingFolder() }),
@@ -1563,6 +1698,8 @@ final class AppStore {
                 PaletteItem(id: "reopen-closed", title: "Reopen Closed Tab / Workspace", subtitle: "Restore last closed terminal or workspace", shortcut: "⇧⌘T", icon: "arrow.uturn.backward.circle", action: { [weak self] in _ = self?.reopenLastClosedItem() }),
                 PaletteItem(id: "equalize-splits", title: "Equalize Split Panes", subtitle: "Reset split ratios to 50/50", shortcut: "⌃⌘=", icon: "rectangle.split.2x2", action: { [weak self] in self?.equalizeFocusedSplits() }),
                 PaletteItem(id: "flash-pane", title: "Flash Focused Panel", subtitle: "Briefly highlight the active pane", shortcut: "⇧⌘H", icon: "sparkle", action: { [weak self] in self?.flashFocusedPane() }),
+                PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
+                PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
                 PaletteItem(id: "find-buffer", title: "Find in Terminal / Browser", subtitle: "Search text in the focused pane", shortcut: "⌘F", icon: "magnifyingglass", action: { [weak self] in self?.openFindBar() }),
                 PaletteItem(id: "clear-notifs", title: "Mark All Notifications Read", subtitle: "Clear all rings and badges", shortcut: nil, icon: "bell.slash", action: { [weak self] in self?.clearAllNotifications() }),
                 PaletteItem(id: "shortcuts-help", title: "Keyboard Shortcuts Reference", subtitle: "View all vmux shortcuts", shortcut: nil, icon: "keyboard", action: { [weak self] in self?.showShortcutsSheet = true })
@@ -3080,6 +3217,119 @@ final class AppStore {
             } catch {
                 return .failure(id: request.id, error: error.localizedDescription)
             }
+
+        case "browser_snapshot":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            do {
+                let tree = try await browser.domSnapshot()
+                return .success(id: request.id, data: .object([
+                    "url": .string(browser.currentURL),
+                    "title": .string(browser.pageTitle),
+                    "snapshot": .string(tree)
+                ]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_click":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let target = request.params["target"], !target.isEmpty,
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface or missing target")
+            }
+            do {
+                let res = try await browser.clickElement(target)
+                return .success(id: request.id, data: .object(["status": .string(res)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_fill":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let target = request.params["target"], !target.isEmpty,
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface or missing target")
+            }
+            let value = request.params["value"] ?? ""
+            do {
+                let res = try await browser.fillElement(target, value: value)
+                return .success(id: request.id, data: .object(["status": .string(res)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_console":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            if request.params["clear"] == "true" {
+                browser.clearTelemetry()
+                return .success(id: request.id, data: .object(["cleared": .bool(true)]))
+            }
+            let entries: [JSONValue] = browser.consoleLogs.map { item in
+                .object(["level": .string(item.level), "message": .string(item.message)])
+            }
+            return .success(id: request.id, data: .object(["logs": .array(entries)]))
+
+        case "browser_network":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            if request.params["clear"] == "true" {
+                browser.clearTelemetry()
+                return .success(id: request.id, data: .object(["cleared": .bool(true)]))
+            }
+            let entries: [JSONValue] = browser.networkLogs.map { item in
+                .object([
+                    "method": .string(item.method),
+                    "url": .string(item.url),
+                    "status": .int(item.status),
+                    "duration_ms": .int(item.durationMs)
+                ])
+            }
+            return .success(id: request.id, data: .object(["requests": .array(entries)]))
+
+        case "browser_screenshot":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            let outPath = request.params["path"] ?? "/tmp/vmux-browser.png"
+            do {
+                try await browser.capturePNG(to: outPath)
+                return .success(id: request.id, data: .object(["path": .string(outPath)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_back":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            browser.goBack()
+            return .success(id: request.id)
+
+        case "browser_forward":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            browser.goForward()
+            return .success(id: request.id)
 
         default:
             return .failure(id: request.id, error: "Unknown command: \(request.command)")

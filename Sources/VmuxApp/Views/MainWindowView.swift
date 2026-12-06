@@ -113,6 +113,9 @@ struct MainWindowView: View {
         .sheet(isPresented: $store.showShortcutsSheet) {
             ShortcutsReferenceSheet(store: store)
         }
+        .sheet(isPresented: $store.showSettingsSheet) {
+            SettingsSheetView(store: store)
+        }
     }
 
     /// Top bar above the terminal/pane area: `[📁 ~]` (plus leading controls if sidebar is hidden)
@@ -217,7 +220,7 @@ struct MainWindowView: View {
                     .accessibilityHidden(!isSelected)
             }
         }
-        .background(Color(hex: store.ghosttyConfig.backgroundHex))
+        .background(Color(hex: store.activeCanvasHex))
     }
 }
 

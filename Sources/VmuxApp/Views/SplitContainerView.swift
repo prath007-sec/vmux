@@ -178,7 +178,7 @@ struct PaneGroupView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(hex: store.ghosttyConfig.backgroundHex))
+            .background(Color(hex: store.activeCanvasHex))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background {
@@ -692,6 +692,51 @@ struct BrowserSurfaceView: View {
                     .buttonStyle(.plain)
                 }
 
+                Menu {
+                    if store.browserBookmarks.isEmpty {
+                        Button("Import HTML Bookmarks…") {
+                            store.importBookmarksViaPicker()
+                        }
+                    } else {
+                        ForEach(store.browserBookmarks.prefix(20)) { bm in
+                            Button(bm.title) {
+                                controller.navigate(to: bm.url)
+                            }
+                        }
+                        Divider()
+                        Button("Import More Bookmarks…") {
+                            store.importBookmarksViaPicker()
+                        }
+                    }
+                } label: {
+                    Image(systemName: "bookmark")
+                        .font(.system(size: 11.5))
+                        .foregroundStyle(VmuxTheme.iconSecondary)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("Bookmarks")
+
+                Button {
+                    controller.showDevDrawer.toggle()
+                } label: {
+                    HStack(spacing: 3) {
+                        Image(systemName: "ladybug")
+                            .font(.system(size: 11))
+                        if !controller.consoleLogs.isEmpty || !controller.networkLogs.isEmpty {
+                            Text("\(controller.consoleLogs.count + controller.networkLogs.count)")
+                                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                        }
+                    }
+                    .foregroundStyle(controller.showDevDrawer ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.iconSecondary)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(RoundedRectangle(cornerRadius: 4).fill(controller.showDevDrawer ? VmuxTheme.activeWorkspaceBlue.opacity(0.18) : Color.clear))
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Browser Console & Network Inspector")
+
                 Button {
                     if let url = URL(string: controller.currentURL) {
                         NSWorkspace.shared.open(url)
@@ -711,6 +756,47 @@ struct BrowserSurfaceView: View {
             Rectangle().fill(VmuxTheme.divider).frame(height: 1)
 
             WebViewHostView(controller: controller, expectedPaneID: expectedPaneID)
+
+            if controller.showDevDrawer {
+                Rectangle().fill(VmuxTheme.divider).frame(height: 1)
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Console (\(controller.consoleLogs.count)) · Network (\(controller.networkLogs.count))")
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .foregroundStyle(VmuxTheme.textSecondary)
+                        Spacer()
+                        Button("Clear") {
+                            controller.clearTelemetry()
+                        }
+                        .font(.system(size: 10.5))
+                        .buttonStyle(.plain)
+                        .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .background(VmuxTheme.tabBarBg)
+
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 2) {
+                            ForEach(controller.consoleLogs.suffix(40)) { entry in
+                                Text("[\(entry.level)] \(entry.message)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(entry.level == "error" ? VmuxTheme.red : (entry.level == "warn" ? VmuxTheme.amber : VmuxTheme.textPrimary))
+                                    .textSelection(.enabled)
+                            }
+                            ForEach(controller.networkLogs.suffix(30)) { req in
+                                Text("[\(req.method) \(req.status)] \(req.url) (\(req.durationMs)ms)")
+                                    .font(.system(size: 10.5, design: .monospaced))
+                                    .foregroundStyle(req.status >= 400 || req.status == 0 ? VmuxTheme.red : VmuxTheme.textMuted)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(6)
+                    }
+                    .frame(height: 125)
+                    .background(VmuxTheme.canvasBg)
+                }
+            }
         }
     }
 }

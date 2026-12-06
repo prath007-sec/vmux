@@ -419,6 +419,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 autoload -Uz add-zsh-hook
                 add-zsh-hook preexec __vmux_preexec
                 add-zsh-hook precmd __vmux_precmd
+                if command -v vmux >/dev/null 2>&1; then
+                  eval "$(vmux completion zsh 2>/dev/null)" || true
+                fi
                 """),
                 (".zlogin", """
                 [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"

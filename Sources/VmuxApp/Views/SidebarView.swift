@@ -464,6 +464,18 @@ struct SidebarView: View {
                 }
             }
 
+            Button {
+                store.showSettingsSheet = true
+            } label: {
+                Image(systemName: "gearshape")
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(VmuxTheme.iconSecondary)
+                    .frame(width: 22, height: 22)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Settings (⌘,)")
+
             Spacer(minLength: 2)
 
             // 5. Focus Timer + Compact CPU Readout
