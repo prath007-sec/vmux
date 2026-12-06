@@ -7,7 +7,7 @@ final class VmuxSocketServer {
     private let handler: @MainActor (VmuxRequest) async -> VmuxResponse
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private let queue = DispatchQueue(label: "com.prathamverma.vmux.socket-server", qos: .userInitiated)
+    private let queue = DispatchQueue(label: "dev.vmux.socket-server", qos: .userInitiated)
 
     init(socketPath: String, handler: @escaping @MainActor (VmuxRequest) async -> VmuxResponse) {
         self.socketPath = socketPath

@@ -21,11 +21,33 @@ A native macOS terminal & AI coding agent multiplexer built with **Swift, SwiftU
 - macOS 14.0+ (Sonoma or newer)
 - Xcode Command Line Tools (`xcode-select --install`) for building from source
 
-## Tester Install Guide
+## Install
 
-### Option A: Build from Source (Recommended)
+### Option 1: 1-Line Terminal Install (Recommended for Claude Code / CLI Users)
 
-Building on your own Mac signs the app locally so macOS Gatekeeper opens it without warnings:
+Installs `/Applications/Vmux.app`, links the `vmux` CLI, clears Gatekeeper quarantine, and configures subagent skills for Claude Code, Antigravity, and Codex automatically:
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/prath007-sec/vmux/main/scripts/install.sh | bash
+```
+
+### Option 2: Download `.dmg` Installer
+
+Download [**`Vmux.dmg`**](https://github.com/prath007-sec/vmux/releases/latest/download/Vmux.dmg) from [GitHub Releases](https://github.com/prath007-sec/vmux/releases/latest), open it, and drag **Vmux** into **Applications**.
+
+Since public builds are currently ad-hoc signed (without Apple Developer ID notarization), clear the quarantine attribute once in Terminal before first launch (or use **System Settings → Privacy & Security → Open Anyway**):
+
+```bash
+xattr -cr /Applications/Vmux.app
+ln -sf /Applications/Vmux.app/Contents/MacOS/vmux-cli /opt/homebrew/bin/vmux
+open -a /Applications/Vmux.app
+```
+
+*(Note: replace `/opt/homebrew/bin/vmux` with `/usr/local/bin/vmux` on Intel Macs.)*
+
+### Option 3: Build from Source
+
+Building on your own Mac signs the app locally so macOS Gatekeeper opens it directly:
 
 ```bash
 ./scripts/build-app.sh release
@@ -36,17 +58,7 @@ ln -sf /Applications/Vmux.app/Contents/MacOS/vmux-cli /opt/homebrew/bin/vmux
 open -a /Applications/Vmux.app
 ```
 
-*(Note: replace `/opt/homebrew/bin/vmux` with `/usr/local/bin/vmux` on Intel Macs.)*
-
-### Option B: Prebuilt `Vmux.app.zip`
-
-If you download a prebuilt zip without Apple Developer ID notarization, clear the quarantine attribute once before opening:
-
-```bash
-xattr -cr /Applications/Vmux.app
-ln -sf /Applications/Vmux.app/Contents/MacOS/vmux-cli /opt/homebrew/bin/vmux
-open -a /Applications/Vmux.app
-```
+*(Or run `./scripts/build-dmg.sh` to create `dist/Vmux.dmg` and `dist/Vmux-macos-arm64.zip`.)*
 
 ## Using with Claude Code (`claude`), Antigravity (`agy`), Gemini & Codex
 
