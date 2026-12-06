@@ -277,6 +277,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
             "/opt/homebrew/bin",
             "/usr/local/bin",
             homeDir + "/.local/bin",
+            homeDir + "/.claude/local",
             homeDir + "/.gemini/bin"
         ].filter { !$0.isEmpty }
         envDict["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")

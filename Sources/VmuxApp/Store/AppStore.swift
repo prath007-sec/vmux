@@ -1765,9 +1765,12 @@ final class AppStore {
 
     @discardableResult
     func installHooksAndSkill() -> String {
-        let skillDir = URL(fileURLWithPath: NSHomeDirectory())
-            .appendingPathComponent(".gemini/config/skills/vmux-subagents", isDirectory: true)
-        let skillURL = skillDir.appendingPathComponent("SKILL.md")
+        let home = URL(fileURLWithPath: NSHomeDirectory())
+        let skillDirs = [
+            home.appendingPathComponent(".claude/skills/vmux-subagents", isDirectory: true),
+            home.appendingPathComponent(".gemini/config/skills/vmux-subagents", isDirectory: true),
+            home.appendingPathComponent(".agents/skills/vmux-subagents", isDirectory: true)
+        ]
         let content = """
         ---
         name: vmux-subagents
@@ -1778,7 +1781,7 @@ final class AppStore {
 
         You are running inside `vmux` (`TERM_PROGRAM=vmux`). When asked to run subagents in separate panes/windows, split workspaces, or inspect UI/diffs, use the `vmux` CLI directly:
 
-        - Spawn visible subagent split: `vmux spawn-agent <role> --direction right|down|tab|workspace --command "agy"`
+        - Spawn visible subagent split: `vmux spawn-agent <role> --direction right|down|tab|workspace` (uses configured default CLI, or pass `--command "claude"` / `--command "agy"` / `--command "codex"`)
         - Check active agents: `vmux agents`
         - Send output / keys to a pane: `vmux send --surface <surface:N> "<text>"`
         - Read pane output: `vmux read-screen --surface <surface:N>`
@@ -1789,14 +1792,24 @@ final class AppStore {
         - Review git changes: `vmux diff`
         - Fork workspace cleanly: `vmux fork [--worktree]`
         """
-        do {
-            try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
-            try content.write(to: skillURL, atomically: true, encoding: .utf8)
-            recordEvent("hooks.setup", detail: "Installed vmux-subagents skill")
-            return skillURL.path
-        } catch {
-            return error.localizedDescription
+        var installed: [String] = []
+        var lastError: String?
+        for dir in skillDirs {
+            let skillURL = dir.appendingPathComponent("SKILL.md")
+            do {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                try content.write(to: skillURL, atomically: true, encoding: .utf8)
+                installed.append(skillURL.path.replacingOccurrences(of: NSHomeDirectory(), with: "~"))
+            } catch {
+                lastError = error.localizedDescription
+            }
         }
+        if !installed.isEmpty {
+            let summary = installed.joined(separator: ", ")
+            recordEvent("hooks.setup", detail: "Installed vmux-subagents skills: \(summary)")
+            return summary
+        }
+        return lastError ?? "Failed to install vmux-subagents skill"
     }
 
     // MARK: - Focus History (<- and -> in Sidebar Header)
@@ -2359,6 +2372,7 @@ final class AppStore {
 
     private func setupDefaultsForFreshLaunch() {
         agentCommand = Self.detectDefaultAgentCommand()
+        _ = installHooksAndSkill()
         dockApps = Self.discoverDefaultDockApps()
         snippets = [
             CommandSnippet(title: "Launch Agent CLI (\(agentCommand))", command: agentCommand),
@@ -2372,7 +2386,9 @@ final class AppStore {
         let home = NSHomeDirectory()
         let searchDirs = [
             home + "/.local/bin",
+            home + "/.claude/local",
             home + "/.gemini/bin",
+            home + "/.npm-global/bin",
             "/opt/homebrew/bin",
             "/usr/local/bin"
         ]

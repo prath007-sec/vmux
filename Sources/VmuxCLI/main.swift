@@ -391,7 +391,13 @@ struct VmuxCLI {
         let existingPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         setenv("PATH", "\(shimDir):\(existingPath)", 1)
         setenv("TMUX", "\(VmuxDefaults.socketPath),\(getpid()),0", 1)
-        let cmdArgs = args.isEmpty ? ["agy"] : args
+        setenv("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "1", 0)
+        var cmdArgs = args
+        if cmdArgs.isEmpty {
+            let pathDirs = existingPath.split(separator: ":").map(String.init)
+            let hasAgy = pathDirs.contains { FileManager.default.isExecutableFile(atPath: $0 + "/agy") }
+            cmdArgs = [hasAgy ? "agy" : "claude"]
+        }
         let cArgs: [UnsafeMutablePointer<CChar>?] = cmdArgs.map { strdup($0) } + [nil]
         execvp(cmdArgs[0], cArgs)
         perror("vmux agent-teams exec failed")

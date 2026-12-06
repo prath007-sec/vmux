@@ -1,36 +1,65 @@
 # vmux
 
-A native macOS terminal & AI coding agent multiplexer inspired by `cmux`, built with **Swift, SwiftUI, AppKit, SwiftTerm, and WKWebView**.
+A native macOS terminal & AI coding agent multiplexer built with **Swift, SwiftUI, AppKit, SwiftTerm, and WKWebView** — designed for orchestrating Claude Code (`claude`), Antigravity (`agy`), Gemini CLI (`gemini`), and Codex CLI (`codex`) across parallel split panes, worktrees, SSH hosts, and an integrated browser.
 
 ## Key Features
 
-- **Window → Workspace → Pane → Surface Hierarchy**: Vertical workspace sidebar, recursive horizontal/vertical splits with draggable dividers, and multi-tab panes for both terminals and embedded `WKWebView` browsers.
-- **Universal Multi-CLI Token & Context Meter**: Automatically reads exact API-reported `input`, `cached`, and `output` tokens, active context `%`, and model names from local logs for **Antigravity (`agy`)**, **Gemini CLI (`gemini`)**, **Codex CLI (`codex`)**, and **Claude Code (`claude`)**—plus a `vmux report-tokens` CLI hook.
-- **Notification Rings & Badges**: Detects BEL (`\a`), OSC 9 / 99 / 777 notifications, and `vmux notify`, highlighting ringing panes and jumping to the latest unread with `⇧⌘U`.
-- **1-Click Agent Launcher & Saved Snippets**: Press `⇧⌘G` (or click the sparkles icon in any pane tab bar) to launch your preferred coding CLI, and `⇧⌘K` to run or save reusable commands.
-- **Sidebar App Launcher Dock & Pinned Folders**: Launch or focus your favorite macOS apps directly from the sidebar, and pin project folders at the top for 1-click workspace switching.
-- **Auto Port-Detected Toast & Embedded Browser**: Detects listening `localhost` ports (`:3000`, `:5173`, etc.) and surfaces a 1-click **Preview** toast to open them side-by-side in an embedded browser pane.
-- **Session Persistence & Footer HUD**: Saves and restores workspaces, split layouts, pinned folders, snippets, and app dock across restarts (`~/Library/Application Support/Vmux/state.json`), alongside a live CPU `%` readout and built-in **Focus Timer**.
-- **Ghostty Config Compatible**: Automatically reads `~/.config/ghostty/config` (`font-family`, `font-size`, `background`, `foreground`).
-- **Scriptable Unix Socket & CLI (`vmux`)**: Listens on `/tmp/vmux.sock` and auto-exports `VMUX_SOCKET_PATH`, `VMUX_WORKSPACE_ID`, `VMUX_PANE_ID`, and `VMUX_SURFACE_ID`.
+- **Premiere-Style Drag & Dock Panes**: Lift any tab out of its pane and dock it left, right, top, bottom, or into another pane/workspace with live drop-zone previews.
+- **Window → Workspace → Pane → Surface Hierarchy**: Vertical sidebar with workspace groups, GitHub PR & CI status badges, recursive splits with draggable dividers, and multi-tab terminal + `WKWebView` browser surfaces.
+- **Right Inspector Sidebar (`⌥⌘B` / `⌥⌘E`)**: Diff Sidecar (`git diff` & changed files), File Tree explorer, Workspace Notes & Todos, and an **Agents Inbox (`⌥⌘A`)**.
+- **Native Multi-Agent Subagents & `tmux` Compatibility Shim**:
+  - `vmux spawn-agent` opens subagents directly into visible split panes or workspaces.
+  - Bundled Mach-O `tmux` shim (`vmux agent-teams claude`) intercepts `tmux split-window` / `send-keys` / `capture-pane` and turns them into native `vmux` panes.
+  - Built-in inter-agent message bus (`vmux msg send/inbox`) and activity feed (`vmux events`).
+- **Universal Multi-CLI Token & Context Meter**: Reads API-reported `input`, `cached`, and `output` tokens, context `%`, and model names from local session logs for **Claude Code (`claude`)**, **Antigravity (`agy`)**, **Gemini CLI (`gemini`)**, and **Codex CLI (`codex`)** — plus `vmux report-tokens`.
+- **Agent-Controllable Browser (`agent-browser`)**: Open split previews (`⇧⌘L`), automate DOM snapshots/clicks/fills/eval/screenshots (`vmux browser ...`), inspect console & network logs in a collapsible DevTools drawer, and import HTML bookmarks.
+- **Supercharged SSH, Mosh & `local-tmux` (`⇧⌘S`)**: `~/.ssh/config` host picker, `mosh` transport option, managed `ssh -N -L` port tunnels (`vmux ssh-forward`), drag-and-drop local path pasting or remote SCP `/tmp/` upload, and persistent `local-tmux` sessions.
+- **Session Recovery & Configuration (`⌘,`)**: Reopen closed tabs/workspaces (`⇧⌘T`), `vmux fork [--worktree]`, theme presets, `~/.config/vmux/vmux.json` + project `vmux.json` commands, Ghostty config compatibility (`~/.config/ghostty/config`), and `vmux completion zsh|bash|fish`.
 
 ## Requirements
 
 - macOS 14.0+ (Sonoma or newer)
-- Xcode Command Line Tools (`xcode-select --install`)
+- Xcode Command Line Tools (`xcode-select --install`) for building from source
 
-## Build & Install
+## Tester Install Guide
+
+### Option A: Build from Source (Recommended)
+
+Building on your own Mac signs the app locally so macOS Gatekeeper opens it without warnings:
 
 ```bash
-# Build release bundle & sign automatically (uses your Apple Development cert if present, or ad-hoc)
 ./scripts/build-app.sh release
 
-# Install to /Applications and link the CLI
 rm -rf /Applications/Vmux.app
 cp -R dist/Vmux.app /Applications/Vmux.app
-ln -sf /Applications/Vmux.app/Contents/Resources/bin/vmux /opt/homebrew/bin/vmux
-open /Applications/Vmux.app
+ln -sf /Applications/Vmux.app/Contents/MacOS/vmux-cli /opt/homebrew/bin/vmux
+open -a /Applications/Vmux.app
 ```
+
+*(Note: replace `/opt/homebrew/bin/vmux` with `/usr/local/bin/vmux` on Intel Macs.)*
+
+### Option B: Prebuilt `Vmux.app.zip`
+
+If you download a prebuilt zip without Apple Developer ID notarization, clear the quarantine attribute once before opening:
+
+```bash
+xattr -cr /Applications/Vmux.app
+ln -sf /Applications/Vmux.app/Contents/MacOS/vmux-cli /opt/homebrew/bin/vmux
+open -a /Applications/Vmux.app
+```
+
+## Using with Claude Code (`claude`), Antigravity (`agy`), Gemini & Codex
+
+1. **Set Default CLI**: Open Settings (`⌘,`) and set **Default Agent CLI (`⇧⌘G`)** to `claude`, `agy`, `gemini`, or `codex` (auto-detected on first launch).
+2. **Install Agent Subagent Skill**: Click **Install Subagent Skill & Hooks** in `⌘,` Settings or run:
+   ```bash
+   vmux hooks setup
+   ```
+   This installs `vmux-subagents/SKILL.md` to `~/.claude/skills/`, `~/.gemini/config/skills/`, and `~/.agents/skills/` so Claude Code and other CLIs know how to spawn split panes via `vmux spawn-agent` when running inside `vmux`.
+3. **Run Claude Agent Teams with Native Panes**: Launch Claude with the `tmux` shim + `CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1` pre-wired:
+   ```bash
+   vmux agent-teams claude
+   ```
 
 ## Keyboard Shortcuts
 
@@ -38,29 +67,23 @@ open /Applications/Vmux.app
 | --- | --- |
 | `⇧⌘P` | Command Palette |
 | `⌘P` | Switch Workspace |
-| `⌘B` | Toggle Left Sidebar |
-| `⇧⌘G` | New Agent CLI Tab |
+| `⌘,` | Settings (`vmux.json`, theme, CLI, bookmarks) |
+| `⌘B` / `⌥⌘B` | Toggle Left Sidebar / Right Inspector Sidebar |
+| `⌥⌘E` / `⌥⌘A` | Open Notes & Todos / Agent Inbox |
+| `⇧⌘G` | New Default Agent CLI Tab |
 | `⇧⌘K` | Saved Snippets & Commands |
-| `⇧⌘I` | Notifications Inbox |
-| `⇧⌘U` | Jump to Latest Unread |
-| `⌥⌘U` | Toggle Read / Unread |
-| `⌘N` | New Workspace |
-| `⇧⌘O` | New Workspace in Folder… |
+| `⇧⌘I` / `⇧⌘U` | Notifications Inbox / Jump to Latest Unread |
+| `⇧⌘S` | Connect SSH / Mosh Workspace… |
+| `⌘N` / `⇧⌘O` | New Workspace / New Workspace in Folder… |
 | `⌘1` – `⌘8` | Switch to Workspace 1–8 |
-| `⇧⌘R` | Rename Workspace |
-| `⌘;` | Mark Workspace Done |
-| `⌘T` | New Terminal Tab |
-| `⇧⌘]` / `⇧⌘[` | Next / Previous Tab |
-| `⌘R` | Rename Tab |
-| `⌘W` | Close Tab / Pane |
-| `⇧⌘W` | Close Workspace |
-| `⌘D` | Split Right |
-| `⇧⌘D` | Split Down |
+| `⇧⌘R` / `⌘;` | Rename Workspace / Mark Workspace Done |
+| `⌘T` / `⇧⌘T` | New Terminal Tab / Reopen Closed Tab or Workspace |
+| `⌘F` / `⌘=` / `⌘-` | Find in Pane / Zoom In / Zoom Out |
+| `⌘K` | Clear Scrollback |
+| `⌘D` / `⇧⌘D` | Split Right / Split Down |
+| `⌃⌘=` / `⇧⌘↩` | Equalize Splits / Toggle Pane Zoom |
 | `⌥⌘←` / `→` / `↑` / `↓` | Focus Pane Directionally |
-| `⌃⇧H` / `J` / `K` / `L` | Resize Focused Split |
-| `⇧⌘↩` | Toggle Pane Zoom |
-| `⇧⌘L` | Open Browser in Split |
-| `⌘L` | Focus Browser Address Bar |
+| `⇧⌘L` / `⌘L` | Open Browser in Split / Focus Browser Address Bar |
 
 ## CLI Reference (`vmux`)
 
@@ -69,17 +92,22 @@ vmux list-workspaces --json
 vmux current-workspace --json
 vmux status
 vmux new-workspace --name "API" --cwd ~/Projects/api
-vmux select-workspace workspace:1
-vmux ssh user@remote --command 'agy'
-vmux new-surface --type terminal
-vmux split right --type browser --url http://localhost:3000
-vmux send "npm test" --surface surface:1
-vmux send-key ctrl-c --surface surface:1
-vmux read-screen --lines 80
-vmux notify --title "Agent Done" --body "All tests passed"
-vmux report-tokens --tokens 12400 --context 18 --model gemini-4
-vmux browser open http://localhost:3000
-vmux browser eval "document.title"
+vmux fork --worktree --name "feature-x"
+vmux spawn-agent researcher --direction right --command "claude"
+vmux agent-teams claude
+vmux hooks setup
+vmux msg send --to researcher "Check failing tests"
+vmux events
+vmux ssh user@host --transport mosh --forward 3000
+vmux ssh-forward 5173
+vmux local-tmux dev-session
+vmux diff
+vmux reopen-closed
+vmux browser snapshot
+vmux browser fill @e1 "hello"
+vmux browser click @e2
+vmux browser console
+vmux completion zsh
 ```
 
 ## License
