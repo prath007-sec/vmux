@@ -11,10 +11,15 @@ struct MainWindowView: View {
                     SidebarView(store: store)
                         .frame(width: store.sidebarWidth)
 
-                    SidebarResizeDivider(width: $store.sidebarWidth)
+                    SidebarResizeDivider(
+                        width: $store.sidebarWidth,
+                        minWidth: VmuxTheme.minSidebarWidth,
+                        maxWidth: VmuxTheme.maxSidebarWidth,
+                        deltaSign: 1
+                    )
                 }
 
-                // Right Main Column: Unified Titlebar ([folder] ~) + Workspace Canvas
+                // Center Main Column: Unified Titlebar ([folder] ~) + Workspace Canvas
                 VStack(spacing: 0) {
                     mainTitlebar
 
@@ -24,6 +29,18 @@ struct MainWindowView: View {
 
                     workspacesStage
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+
+                if store.showRightSidebar {
+                    SidebarResizeDivider(
+                        width: $store.rightSidebarWidth,
+                        minWidth: 260,
+                        maxWidth: 540,
+                        deltaSign: -1
+                    )
+
+                    RightSidebarView(store: store)
+                        .frame(width: store.rightSidebarWidth)
                 }
             }
 
@@ -136,12 +153,57 @@ struct MainWindowView: View {
                     .foregroundStyle(store.focusedSurface?.gitDirty == true ? VmuxTheme.amber : VmuxTheme.textSecondary)
                     .allowsHitTesting(false)
                 }
+
+                if let pr = store.focusedSurface?.prInfo {
+                    Button {
+                        if let url = URL(string: pr.url) {
+                            NSWorkspace.shared.open(url)
+                        }
+                    } label: {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(prColor(pr.ciStatus))
+                                .frame(width: 6, height: 6)
+                            Text("#\(pr.number)")
+                                .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        }
+                        .foregroundStyle(prColor(pr.ciStatus))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2.5)
+                        .background(RoundedRectangle(cornerRadius: 4).fill(prColor(pr.ciStatus).opacity(0.14)))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Open Pull Request #\(pr.number) (\(pr.state))")
+                }
+
+                Button {
+                    store.toggleRightSidebar()
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sidebar.right")
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(store.showRightSidebar ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.iconSecondary)
+                    }
+                    .frame(width: 24, height: 24)
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Toggle Diff & Inspector Sidebar (⌥⌘B)")
             }
             .padding(.leading, store.showSidebar ? 12 : 0)
             .padding(.trailing, 12)
         }
         .frame(height: VmuxTheme.titlebarHeight)
         .background(VmuxTheme.titlebarBg)
+    }
+
+    private func prColor(_ status: PRCIStatus) -> Color {
+        switch status {
+        case .passing: return VmuxTheme.green
+        case .failing: return VmuxTheme.red
+        case .pending: return VmuxTheme.amber
+        case .none: return VmuxTheme.activeWorkspaceBlue
+        }
     }
 
     /// Keeps every workspace mounted in a ZStack (just like manaflow-ai/cmux ContentView) so switching is instant
@@ -242,6 +304,9 @@ private struct FloatingDraggedTabOverlay: View {
 
 private struct SidebarResizeDivider: View {
     @Binding var width: CGFloat
+    let minWidth: CGFloat
+    let maxWidth: CGFloat
+    let deltaSign: CGFloat
 
     var body: some View {
         Rectangle()
@@ -261,8 +326,8 @@ private struct SidebarResizeDivider: View {
                     .gesture(
                         DragGesture(minimumDistance: 1)
                             .onChanged { value in
-                                let proposed = width + value.translation.width
-                                width = min(max(proposed, VmuxTheme.minSidebarWidth), VmuxTheme.maxSidebarWidth)
+                                let proposed = width + (value.translation.width * deltaSign)
+                                width = min(max(proposed, minWidth), maxWidth)
                             }
                     )
             }

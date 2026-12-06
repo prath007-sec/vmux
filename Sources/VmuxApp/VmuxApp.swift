@@ -99,6 +99,21 @@ struct VmuxApp: App {
                 }
                 .keyboardShortcut("b", modifiers: .command)
 
+                Button("Toggle Right Diff & Inspector Sidebar") {
+                    store.toggleRightSidebar()
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+
+                Button("Workspace Notes & Todos") {
+                    store.toggleRightSidebar(tab: .notes)
+                }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+
+                Button("Reopen Closed Tab / Workspace") {
+                    _ = store.reopenLastClosedItem()
+                }
+                .keyboardShortcut("t", modifiers: [.command, .shift])
+
                 Button("Rename Workspace…") {
                     store.startRenamingSelectedWorkspace()
                 }
@@ -221,6 +236,59 @@ struct VmuxApp: App {
                     store.toggleZoomFocusedPane()
                 }
                 .keyboardShortcut(.return, modifiers: [.command, .shift])
+
+                Button("Equalize Splits") {
+                    store.equalizeFocusedSplits()
+                }
+                .keyboardShortcut("=", modifiers: [.command, .control])
+
+                Button("Flash Focused Panel") {
+                    store.flashFocusedPane()
+                }
+                .keyboardShortcut("h", modifiers: [.command, .shift])
+
+                Divider()
+
+                Button("Find in Terminal / Browser") {
+                    store.openFindBar()
+                }
+                .keyboardShortcut("f", modifiers: .command)
+
+                Button("Find Next") {
+                    if store.showFindBar {
+                        store.runFindSearch(forward: true)
+                    }
+                }
+                .keyboardShortcut("g", modifiers: .command)
+
+                Button("Find Previous") {
+                    if store.showFindBar {
+                        store.runFindSearch(forward: false)
+                    }
+                }
+                .keyboardShortcut("g", modifiers: [.command, .option])
+
+                Divider()
+
+                Button("Clear Scrollback") {
+                    store.clearFocusedScrollback()
+                }
+                .keyboardShortcut("k", modifiers: .command)
+
+                Button("Increase Font Size") {
+                    store.adjustFontSize(delta: 1)
+                }
+                .keyboardShortcut("=", modifiers: .command)
+
+                Button("Decrease Font Size") {
+                    store.adjustFontSize(delta: -1)
+                }
+                .keyboardShortcut("-", modifiers: .command)
+
+                Button("Reset Font Size") {
+                    store.resetFontSize()
+                }
+                .keyboardShortcut("0", modifiers: .command)
             }
 
             CommandMenu("Notifications") {

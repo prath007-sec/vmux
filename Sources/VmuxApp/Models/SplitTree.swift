@@ -188,6 +188,21 @@ indirect enum SplitNode: Identifiable, Equatable, Codable, Sendable {
         }
     }
 
+    func equalizingRatios() -> SplitNode {
+        switch self {
+        case .leaf:
+            return self
+        case .split(let id, let dir, _, let first, let second):
+            return .split(
+                id: id,
+                direction: dir,
+                ratio: 0.5,
+                first: first.equalizingRatios(),
+                second: second.equalizingRatios()
+            )
+        }
+    }
+
     func computeLayout(in rect: CGRect) -> (panes: [PaneLayoutFrame], dividers: [SplitDividerLayout]) {
         switch self {
         case .leaf(let paneID):

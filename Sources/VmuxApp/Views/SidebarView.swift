@@ -200,13 +200,65 @@ struct SidebarView: View {
                             .padding(.vertical, 4)
                     }
 
-                    ForEach(Array(store.workspaces.enumerated()), id: \.element.id) { idx, workspace in
+                    let ungrouped = store.workspaces.filter { ($0.groupName?.isEmpty ?? true) }
+                    ForEach(ungrouped) { workspace in
+                        let idx = store.workspaces.firstIndex(where: { $0.id == workspace.id }) ?? 0
                         SidebarWorkspaceRow(
                             store: store,
                             workspace: workspace,
                             index: idx,
                             isSelected: store.selectedWorkspaceID == workspace.id
                         )
+                    }
+
+                    let groupNames: [String] = {
+                        var seen: Set<String> = []
+                        var ordered: [String] = []
+                        for ws in store.workspaces {
+                            if let g = ws.groupName, !g.isEmpty, !seen.contains(g) {
+                                seen.insert(g)
+                                ordered.append(g)
+                            }
+                        }
+                        return ordered
+                    }()
+
+                    ForEach(groupNames, id: \.self) { groupName in
+                        let isCollapsed = store.collapsedGroups.contains(groupName)
+                        let members = store.workspaces.filter { $0.groupName == groupName }
+                        Button {
+                            store.toggleGroupCollapsed(groupName)
+                        } label: {
+                            HStack(spacing: 5) {
+                                Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
+                                    .font(.system(size: 8.5, weight: .semibold))
+                                    .foregroundStyle(VmuxTheme.textMuted)
+                                Text(groupName.uppercased())
+                                    .font(.system(size: 10, weight: .semibold))
+                                    .foregroundStyle(VmuxTheme.textMuted)
+                                Spacer()
+                                Text("\(members.count)")
+                                    .font(.system(size: 9.5, design: .monospaced))
+                                    .foregroundStyle(VmuxTheme.textMuted)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.top, 8)
+                            .padding(.bottom, 2)
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+
+                        if !isCollapsed {
+                            ForEach(members) { workspace in
+                                let idx = store.workspaces.firstIndex(where: { $0.id == workspace.id }) ?? 0
+                                SidebarWorkspaceRow(
+                                    store: store,
+                                    workspace: workspace,
+                                    index: idx,
+                                    isSelected: store.selectedWorkspaceID == workspace.id
+                                )
+                            }
+                        }
                     }
                 }
                 .padding(.horizontal, 8)
@@ -537,6 +589,33 @@ private struct SidebarWorkspaceRow: View {
 
                 Spacer(minLength: 0)
 
+                if !workspace.todos.isEmpty {
+                    let doneCount = workspace.todos.filter(\.isDone).count
+                    Text("✓ \(doneCount)/\(workspace.todos.count)")
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.9) : VmuxTheme.textMuted)
+                }
+
+                if let pr = store.primarySurface(for: workspace)?.prInfo {
+                    let prBadgeColor: Color = {
+                        switch pr.ciStatus {
+                        case .passing: return VmuxTheme.green
+                        case .failing: return VmuxTheme.red
+                        case .pending: return VmuxTheme.amber
+                        case .none: return Color(hex: "#58A6FF")
+                        }
+                    }()
+                    Text("#\(pr.number)")
+                        .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                        .foregroundStyle(isSelected ? .white : prBadgeColor)
+                        .padding(.horizontal, 4.5)
+                        .padding(.vertical, 1)
+                        .background(
+                            RoundedRectangle(cornerRadius: 3.5)
+                                .fill(isSelected ? Color.white.opacity(0.18) : prBadgeColor.opacity(0.16))
+                        )
+                }
+
                 if !ports.isEmpty {
                     ForEach(ports.prefix(2), id: \.self) { port in
                         Button {
@@ -605,6 +684,20 @@ private struct SidebarWorkspaceRow: View {
             Button("Rename Workspace (⇧⌘R)") {
                 store.renamingWorkspaceID = workspace.id
                 store.renameWorkspaceDraft = store.workspaceDisplayTitle(workspace)
+            }
+            Button("Workspace Notes & Todos (⌥⌘E)") {
+                store.selectWorkspace(workspace.id)
+                store.rightSidebarTab = .notes
+                store.showRightSidebar = true
+            }
+            Menu("Workspace Group") {
+                Button("Development") { store.setWorkspaceGroup(workspace.id, name: "Development") }
+                Button("Agents") { store.setWorkspaceGroup(workspace.id, name: "Agents") }
+                Button("Review") { store.setWorkspaceGroup(workspace.id, name: "Review") }
+                if workspace.groupName != nil {
+                    Divider()
+                    Button("Clear Group") { store.setWorkspaceGroup(workspace.id, name: nil) }
+                }
             }
             Button(workspace.isMarkedDone ? "Unmark Done (⌘;)" : "Mark as Done (⌘;)") {
                 workspace.isMarkedDone.toggle()

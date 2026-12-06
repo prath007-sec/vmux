@@ -149,6 +149,13 @@ struct PaneGroupView: View {
                 .fill(VmuxTheme.divider)
                 .frame(height: 1)
 
+            if isPaneFocused && store.showFindBar {
+                FindBarView(store: store)
+                Rectangle()
+                    .fill(VmuxTheme.divider)
+                    .frame(height: 1)
+            }
+
             // Keep all surfaces in this pane mounted so tab switching is 0ms instant
             let draggedSurfaceID = store.activeTabDrag?.surfaceID
             let visibleSurfaceID: UUID = (draggedSurfaceID == paneGroup.selectedSurfaceID && paneGroup.surfaceIDs.count > 1)
@@ -184,7 +191,13 @@ struct PaneGroupView: View {
             }
         }
         .overlay {
-            if let drag = store.activeTabDrag,
+            if store.flashingPaneID == paneGroup.id {
+                RoundedRectangle(cornerRadius: 5)
+                    .stroke(Color(hex: "#3CA0FF"), lineWidth: 3)
+                    .shadow(color: VmuxTheme.activeWorkspaceBlue.opacity(0.9), radius: 10)
+                    .padding(1)
+                    .allowsHitTesting(false)
+            } else if let drag = store.activeTabDrag,
                drag.targetPaneID == paneGroup.id,
                let zone = drag.targetZone {
                 PremiereDropZoneOverlay(zone: zone)
@@ -755,5 +768,80 @@ struct WebViewHostView: NSViewRepresentable {
         }
         container.addSubview(webView)
         container.needsLayout = true
+    }
+}
+
+private struct FindBarView: View {
+    @Bindable var store: AppStore
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "magnifyingglass")
+                .font(.system(size: 11))
+                .foregroundStyle(VmuxTheme.iconSecondary)
+
+            TextField("Find in pane…", text: $store.findQuery, onCommit: {
+                store.runFindSearch(forward: true)
+            })
+            .textFieldStyle(.plain)
+            .font(.system(size: 12, design: .monospaced))
+            .foregroundStyle(VmuxTheme.textPrimary)
+            .frame(width: 190)
+            .onChange(of: store.findQuery) { _, _ in
+                store.runFindSearch(forward: true, resetIndex: true)
+            }
+
+            if !store.findQuery.isEmpty {
+                Text(store.findMatchCount > 0 ? "\(store.findCurrentIndex)/\(store.findMatchCount)" : "0/0")
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(store.findMatchCount > 0 ? VmuxTheme.textSecondary : VmuxTheme.red)
+            }
+
+            if !store.findPreviewLine.isEmpty {
+                Text(store.findPreviewLine)
+                    .font(.system(size: 10.5, design: .monospaced))
+                    .foregroundStyle(VmuxTheme.textMuted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
+
+            Spacer(minLength: 4)
+
+            Button {
+                store.runFindSearch(forward: false)
+            } label: {
+                Image(systemName: "chevron.up")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(VmuxTheme.iconSecondary)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .help("Find Previous (⌥⌘G)")
+
+            Button {
+                store.runFindSearch(forward: true)
+            } label: {
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10.5, weight: .semibold))
+                    .foregroundStyle(VmuxTheme.iconSecondary)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .help("Find Next (⌘G)")
+
+            Button {
+                store.closeFindBar()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(VmuxTheme.iconSecondary)
+                    .frame(width: 20, height: 20)
+            }
+            .buttonStyle(.plain)
+            .help("Close Find Bar")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 5)
+        .background(VmuxTheme.tabBarBg)
     }
 }

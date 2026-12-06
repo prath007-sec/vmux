@@ -54,6 +54,34 @@ final class AppStore {
     var hoveredSurfaceID: UUID?
     var activeTabDrag: DraggedTabState? = nil
 
+    // Wave 1: Right Inspector, Find Bar, Zoom, Flash, Closed History & Groups
+    var showRightSidebar: Bool = false
+    var rightSidebarWidth: CGFloat = 340
+    var rightSidebarTab: RightSidebarTab = .changes
+    var gitChangedFiles: [GitChangedFile] = []
+    var selectedDiffFilePath: String? = nil
+    var selectedDiffText: String = ""
+    var previewedFilePath: String? = nil
+    var previewedFileText: String = ""
+    var expandedDirectoryPaths: Set<String> = []
+    var newTodoDraft: String = ""
+
+    var showFindBar: Bool = false
+    var findQuery: String = ""
+    var findMatchCount: Int = 0
+    var findCurrentIndex: Int = 0
+    var findPreviewLine: String = ""
+
+    var fontSizeOffset: CGFloat = 0
+    var flashingPaneID: UUID? = nil
+
+    var collapsedGroups: Set<String> = []
+    var groupingWorkspaceID: UUID? = nil
+    var groupNameDraft: String = ""
+
+    @ObservationIgnored
+    var closedHistory: [ClosedItemEntry] = []
+
     // Focus History (powers <- and -> buttons in sidebar header)
     var focusHistory: [FocusHistoryEntry] = []
     var focusHistoryIndex: Int = -1
@@ -289,6 +317,9 @@ final class AppStore {
     func closeWorkspace(_ id: UUID) {
         guard let idx = workspaces.firstIndex(where: { $0.id == id }) else { return }
         let ws = workspaces[idx]
+        if let snapshot = makePersistedWorkspaceSnapshot(ws) {
+            pushClosedHistory(.workspace(snapshot))
+        }
 
         for pid in ws.paneIDs {
             paneFramesInWindow.removeValue(forKey: pid)
@@ -415,6 +446,10 @@ final class AppStore {
             return
         }
 
+        if let s = surfaces[surfaceID] {
+            pushClosedHistory(.surface(makePersistedSurfaceSnapshot(s), workspaceID: workspaceID, paneID: paneID))
+        }
+
         pg.surfaceIDs.remove(at: idx)
         if pg.selectedSurfaceID == surfaceID {
             let nextIdx = min(idx, pg.surfaceIDs.count - 1)
@@ -535,6 +570,14 @@ final class AppStore {
             return
         }
 
+        if let pg = paneGroups[paneID] {
+            for sid in pg.surfaceIDs {
+                if let s = surfaces[sid] {
+                    pushClosedHistory(.surface(makePersistedSurfaceSnapshot(s), workspaceID: workspaceID, paneID: paneID))
+                }
+            }
+        }
+
         let allIDs = ws.paneIDs
         let fallbackPane = allIDs.first(where: { $0 != paneID })
         if let newRoot = ws.root.removing(targetPaneID: paneID) {
@@ -592,6 +635,404 @@ final class AppStore {
     func updateSplitRatio(workspaceID: UUID, splitID: UUID, ratio: CGFloat) {
         guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return }
         ws.root = ws.root.updatingRatio(splitID: splitID, ratio: ratio)
+    }
+
+    // MARK: - Wave 1: Find, Zoom, Equalize, Flash, Groups, Right Inspector, Reopen Closed
+
+    func toggleRightSidebar(tab: RightSidebarTab? = nil) {
+        if let tab {
+            if showRightSidebar && rightSidebarTab == tab {
+                showRightSidebar = false
+            } else {
+                rightSidebarTab = tab
+                showRightSidebar = true
+                if tab == .changes {
+                    refreshDiffInspector()
+                }
+            }
+        } else {
+            showRightSidebar.toggle()
+            if showRightSidebar && rightSidebarTab == .changes {
+                refreshDiffInspector()
+            }
+        }
+        savePersistedState()
+    }
+
+    func refreshDiffInspector() {
+        let cwd = focusedSurface?.cwd ?? NSHomeDirectory()
+        Task { [weak self] in
+            let files = await GitDiffService.shared.changedFiles(in: cwd)
+            let chosenFile: GitChangedFile? = {
+                if let current = self?.selectedDiffFilePath,
+                   let match = files.first(where: { $0.path == current }) {
+                    return match
+                }
+                return files.first
+            }()
+            let diffText: String
+            if let chosenFile {
+                diffText = await GitDiffService.shared.unifiedDiff(for: chosenFile.path, status: chosenFile.status, in: cwd)
+            } else {
+                diffText = ""
+            }
+            await MainActor.run {
+                guard let self else { return }
+                self.gitChangedFiles = files
+                self.selectedDiffFilePath = chosenFile?.path
+                self.selectedDiffText = diffText
+            }
+        }
+    }
+
+    func selectDiffFile(_ file: GitChangedFile) {
+        selectedDiffFilePath = file.path
+        let cwd = focusedSurface?.cwd ?? NSHomeDirectory()
+        Task { [weak self] in
+            let diffText = await GitDiffService.shared.unifiedDiff(for: file.path, status: file.status, in: cwd)
+            await MainActor.run {
+                self?.selectedDiffText = diffText
+            }
+        }
+    }
+
+    func previewFile(at path: String) {
+        previewedFilePath = path
+        if let content = try? String(contentsOfFile: path, encoding: .utf8) {
+            let lines = content.split(separator: "\n", omittingEmptySubsequences: false).prefix(250)
+            previewedFileText = lines.joined(separator: "\n")
+        } else {
+            previewedFileText = "(Binary or unreadable file)"
+        }
+    }
+
+    func addTodoToSelectedWorkspace() {
+        guard let ws = selectedWorkspace else { return }
+        let trimmed = newTodoDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        ws.todos.append(WorkspaceTodoItem(text: trimmed))
+        newTodoDraft = ""
+        savePersistedState()
+    }
+
+    func toggleTodo(_ todoID: UUID, in workspaceID: UUID) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }),
+              let idx = ws.todos.firstIndex(where: { $0.id == todoID }) else { return }
+        ws.todos[idx].isDone.toggle()
+        savePersistedState()
+    }
+
+    func deleteTodo(_ todoID: UUID, in workspaceID: UUID) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return }
+        ws.todos.removeAll { $0.id == todoID }
+        savePersistedState()
+    }
+
+    func setWorkspaceGroup(_ workspaceID: UUID, name: String?) {
+        guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return }
+        let cleaned = name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        ws.groupName = (cleaned?.isEmpty == false) ? cleaned : nil
+        groupingWorkspaceID = nil
+        savePersistedState()
+    }
+
+    func toggleGroupCollapsed(_ groupName: String) {
+        if collapsedGroups.contains(groupName) {
+            collapsedGroups.remove(groupName)
+        } else {
+            collapsedGroups.insert(groupName)
+        }
+        savePersistedState()
+    }
+
+    func openFindBar() {
+        showFindBar = true
+        runFindSearch(forward: true, resetIndex: true)
+    }
+
+    func closeFindBar() {
+        showFindBar = false
+        findMatchCount = 0
+        findPreviewLine = ""
+        if let sid = focusedSurface?.id {
+            focusNativeView(forSurfaceID: sid)
+        }
+    }
+
+    func runFindSearch(forward: Bool = true, resetIndex: Bool = false) {
+        let q = findQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else {
+            findMatchCount = 0
+            findCurrentIndex = 0
+            findPreviewLine = ""
+            return
+        }
+        guard let surf = focusedSurface else { return }
+        if surf.kind == .browser, let browser = browserControllers[surf.id] {
+            let escaped = q.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "'", with: "\\'")
+            let backwards = forward ? "false" : "true"
+            Task {
+                _ = try? await browser.evaluateJavaScript("window.find('\(escaped)', false, \(backwards), true)")
+            }
+            findMatchCount = 1
+            findCurrentIndex = 1
+            findPreviewLine = "Browser match"
+            return
+        }
+        guard let term = terminalControllers[surf.id] else { return }
+        let lines = term.readScreenText(maxLines: 500)
+            .split(separator: "\n", omittingEmptySubsequences: false)
+            .map(String.init)
+        let matching = lines.filter { $0.range(of: q, options: .caseInsensitive) != nil }
+        findMatchCount = matching.count
+        guard !matching.isEmpty else {
+            findCurrentIndex = 0
+            findPreviewLine = "No matches in recent buffer"
+            return
+        }
+        if resetIndex {
+            findCurrentIndex = matching.count
+        } else {
+            let zeroBased = max(findCurrentIndex - 1, 0)
+            let nextZero = (zeroBased + (forward ? 1 : -1) + matching.count) % matching.count
+            findCurrentIndex = nextZero + 1
+        }
+        findPreviewLine = matching[max(findCurrentIndex - 1, 0)].trimmingCharacters(in: .whitespaces)
+    }
+
+    func adjustFontSize(delta: CGFloat) {
+        fontSizeOffset = min(max(fontSizeOffset + delta, -4), 14)
+        let targetSize = ghosttyConfig.fontSize + fontSizeOffset
+        for controller in terminalControllers.values {
+            controller.setFontSize(targetSize)
+        }
+    }
+
+    func resetFontSize() {
+        fontSizeOffset = 0
+        for controller in terminalControllers.values {
+            controller.setFontSize(ghosttyConfig.fontSize)
+        }
+    }
+
+    func clearFocusedScrollback() {
+        guard let surf = focusedSurface, surf.kind == .terminal else { return }
+        terminalControllers[surf.id]?.clearScrollback()
+    }
+
+    func equalizeFocusedSplits() {
+        guard let ws = selectedWorkspace else { return }
+        ws.root = ws.root.equalizingRatios()
+        savePersistedState()
+    }
+
+    func flashFocusedPane() {
+        guard let ws = selectedWorkspace else { return }
+        let targetPane = ws.focusedPaneID
+        flashingPaneID = targetPane
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.55) { [weak self] in
+            if self?.flashingPaneID == targetPane {
+                self?.flashingPaneID = nil
+            }
+        }
+    }
+
+    private func pushClosedHistory(_ item: ClosedItemEntry) {
+        closedHistory.append(item)
+        if closedHistory.count > 30 {
+            closedHistory.removeFirst()
+        }
+    }
+
+    @discardableResult
+    func reopenLastClosedItem() -> Bool {
+        guard let last = closedHistory.popLast() else {
+            NSSound.beep()
+            return false
+        }
+        switch last {
+        case .surface(let ps, let wsID, let paneID):
+            guard let ws = workspaces.first(where: { $0.id == wsID }) ?? selectedWorkspace else { return false }
+            let targetPaneID = (paneGroups[paneID] != nil && ws.root.contains(paneID: paneID)) ? paneID : ws.focusedPaneID
+            guard let pg = paneGroups[targetPaneID] else { return false }
+
+            let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+            let restored = SurfaceModel(
+                id: UUID(),
+                shortNumber: surfNum,
+                kind: ps.kind,
+                customTitle: ps.customTitle,
+                cwd: ps.cwd,
+                urlString: ps.urlString
+            )
+            surfaces[restored.id] = restored
+            pg.surfaceIDs.append(restored.id)
+            pg.selectedSurfaceID = restored.id
+            switch restored.kind {
+            case .terminal:
+                createTerminalController(for: restored, paneID: pg.id, workspaceID: ws.id, restoredScrollback: ps.scrollbackSnapshot)
+            case .browser:
+                createBrowserController(for: restored, paneID: pg.id, workspaceID: ws.id)
+            }
+            selectSurface(restored.id, in: pg.id, workspaceID: ws.id)
+            savePersistedState()
+            return true
+
+        case .workspace(let pws):
+            restoreWorkspaceFromSnapshot(pws, regenerateIDs: true, select: true)
+            savePersistedState()
+            return true
+        }
+    }
+
+    private func makePersistedSurfaceSnapshot(_ s: SurfaceModel) -> PersistedSurface {
+        let snapshot: String? = {
+            guard s.kind == .terminal,
+                  let raw = terminalControllers[s.id]?.readScreenText(maxLines: 150) else {
+                return nil
+            }
+            let trimmed = raw.trimmingCharacters(in: .newlines)
+            guard !trimmed.isEmpty else { return nil }
+            if trimmed.count > 16_384 {
+                return String(trimmed.suffix(16_384))
+            }
+            return trimmed
+        }()
+        return PersistedSurface(
+            id: s.id,
+            kind: s.kind,
+            customTitle: s.customTitle,
+            cwd: s.cwd,
+            urlString: s.urlString,
+            scrollbackSnapshot: snapshot
+        )
+    }
+
+    private func makePersistedWorkspaceSnapshot(_ ws: WorkspaceModel) -> PersistedWorkspace? {
+        let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
+            guard let pg = paneGroups[pid] else { return nil }
+            let persistedSurfaces = pg.surfaceIDs.compactMap { sid in
+                surfaces[sid].map { makePersistedSurfaceSnapshot($0) }
+            }
+            guard !persistedSurfaces.isEmpty else { return nil }
+            return PersistedPaneGroup(
+                id: pg.id,
+                selectedSurfaceID: pg.selectedSurfaceID,
+                surfaces: persistedSurfaces
+            )
+        }
+        guard !persistedPanes.isEmpty else { return nil }
+        return PersistedWorkspace(
+            id: ws.id,
+            customName: ws.customName,
+            isMarkedDone: ws.isMarkedDone,
+            groupName: ws.groupName,
+            notes: ws.notes,
+            todos: ws.todos,
+            sshHost: ws.sshHost,
+            sshTransport: ws.sshTransport,
+            root: ws.root,
+            focusedPaneID: ws.focusedPaneID,
+            panes: persistedPanes
+        )
+    }
+
+    private func restoreWorkspaceFromSnapshot(_ pws: PersistedWorkspace, regenerateIDs: Bool, select: Bool) {
+        let wsID = regenerateIDs ? UUID() : pws.id
+        let wsNum = nextWorkspaceNum; nextWorkspaceNum += 1
+        var paneIDRemap: [UUID: UUID] = [:]
+        for oldPID in pws.root.allPaneIDs {
+            paneIDRemap[oldPID] = regenerateIDs ? UUID() : oldPID
+        }
+
+        var paneMap: [UUID: PersistedPaneGroup] = [:]
+        for pp in pws.panes {
+            paneMap[pp.id] = pp
+        }
+
+        var validPaneIDs: [UUID] = []
+        for oldPID in pws.root.allPaneIDs {
+            guard let pp = paneMap[oldPID], !pp.surfaces.isEmpty,
+                  let newPID = paneIDRemap[oldPID] else { continue }
+            let paneNum = nextPaneNum; nextPaneNum += 1
+            var builtSurfaceIDs: [UUID] = []
+            var selectedNewSurfID: UUID?
+            for ps in pp.surfaces {
+                let surfNum = nextSurfaceNum; nextSurfaceNum += 1
+                let newSID = regenerateIDs ? UUID() : ps.id
+                let surface = SurfaceModel(
+                    id: newSID,
+                    shortNumber: surfNum,
+                    kind: ps.kind,
+                    customTitle: ps.customTitle,
+                    cwd: ps.cwd,
+                    urlString: ps.urlString
+                )
+                surfaces[surface.id] = surface
+                builtSurfaceIDs.append(surface.id)
+                if ps.id == pp.selectedSurfaceID {
+                    selectedNewSurfID = newSID
+                }
+                switch ps.kind {
+                case .terminal:
+                    createTerminalController(for: surface, paneID: newPID, workspaceID: wsID, restoredScrollback: ps.scrollbackSnapshot)
+                case .browser:
+                    createBrowserController(for: surface, paneID: newPID, workspaceID: wsID)
+                }
+            }
+            let resolvedSelected = selectedNewSurfID ?? builtSurfaceIDs[0]
+            let pg = PaneGroupModel(id: newPID, shortNumber: paneNum, initialSurfaceID: resolvedSelected)
+            pg.surfaceIDs = builtSurfaceIDs
+            pg.selectedSurfaceID = resolvedSelected
+            paneGroups[newPID] = pg
+            validPaneIDs.append(newPID)
+        }
+
+        guard let firstPane = validPaneIDs.first else { return }
+        func remapNode(_ node: SplitNode) -> SplitNode {
+            switch node {
+            case .leaf(let oldPID):
+                return .leaf(paneID: paneIDRemap[oldPID] ?? firstPane)
+            case .split(_, let dir, let ratio, let first, let second):
+                return .split(id: regenerateIDs ? UUID() : node.id, direction: dir, ratio: ratio, first: remapNode(first), second: remapNode(second))
+            }
+        }
+
+        let ws = WorkspaceModel(id: wsID, shortNumber: wsNum, customName: pws.customName, initialPaneID: firstPane)
+        ws.isMarkedDone = pws.isMarkedDone
+        ws.groupName = pws.groupName
+        ws.notes = pws.notes ?? ""
+        ws.todos = pws.todos ?? []
+        ws.sshHost = pws.sshHost
+        ws.sshTransport = pws.sshTransport
+        ws.root = remapNode(pws.root)
+        let mappedFocused = paneIDRemap[pws.focusedPaneID]
+        ws.focusedPaneID = (mappedFocused != nil && ws.root.contains(paneID: mappedFocused!)) ? mappedFocused! : firstPane
+        workspaces.append(ws)
+        if select {
+            selectWorkspace(ws.id)
+        }
+    }
+
+    func exportSession(to path: String) throws {
+        savePersistedState()
+        let src = Self.stateFileURL
+        let dest = URL(fileURLWithPath: path)
+        let fm = FileManager.default
+        if fm.fileExists(atPath: dest.path) {
+            try fm.removeItem(at: dest)
+        }
+        try fm.copyItem(at: src, to: dest)
+    }
+
+    func importSession(from path: String) throws -> Int {
+        let data = try Data(contentsOf: URL(fileURLWithPath: path))
+        let state = try JSONDecoder().decode(PersistedAppState.self, from: data)
+        for pws in state.workspaces {
+            restoreWorkspaceFromSnapshot(pws, regenerateIDs: true, select: true)
+        }
+        savePersistedState()
+        return state.workspaces.count
     }
 
     // MARK: - Premiere Pro-Style Tab Drag & Docking
@@ -1117,6 +1558,12 @@ final class AppStore {
                 PaletteItem(id: "rename-tab", title: "Rename Tab", subtitle: "Set custom name on active surface", shortcut: "⌘R", icon: "character.cursor.ibeam", action: { [weak self] in self?.startRenamingFocusedSurface() }),
                 PaletteItem(id: "mark-done", title: "Toggle Workspace Done", subtitle: "Mark or unmark workspace completed", shortcut: "⌘;", icon: "checkmark.circle", action: { [weak self] in self?.toggleMarkSelectedWorkspaceDone() }),
                 PaletteItem(id: "zoom-pane", title: "Toggle Pane Zoom", subtitle: "Maximize or restore focused split pane", shortcut: "⇧⌘↩", icon: "arrow.up.left.and.arrow.down.right", action: { [weak self] in self?.toggleZoomFocusedPane() }),
+                PaletteItem(id: "toggle-right-sidebar", title: "Toggle Diff & Inspector Sidebar", subtitle: "Inspect git changes, file tree & workspace notes", shortcut: "⌥⌘B", icon: "sidebar.right", action: { [weak self] in self?.toggleRightSidebar() }),
+                PaletteItem(id: "open-notes", title: "Workspace Notes & Todos", subtitle: "Open workspace scratchpad and checklist", shortcut: "⌥⌘E", icon: "checklist", action: { [weak self] in self?.toggleRightSidebar(tab: .notes) }),
+                PaletteItem(id: "reopen-closed", title: "Reopen Closed Tab / Workspace", subtitle: "Restore last closed terminal or workspace", shortcut: "⇧⌘T", icon: "arrow.uturn.backward.circle", action: { [weak self] in _ = self?.reopenLastClosedItem() }),
+                PaletteItem(id: "equalize-splits", title: "Equalize Split Panes", subtitle: "Reset split ratios to 50/50", shortcut: "⌃⌘=", icon: "rectangle.split.2x2", action: { [weak self] in self?.equalizeFocusedSplits() }),
+                PaletteItem(id: "flash-pane", title: "Flash Focused Panel", subtitle: "Briefly highlight the active pane", shortcut: "⇧⌘H", icon: "sparkle", action: { [weak self] in self?.flashFocusedPane() }),
+                PaletteItem(id: "find-buffer", title: "Find in Terminal / Browser", subtitle: "Search text in the focused pane", shortcut: "⌘F", icon: "magnifyingglass", action: { [weak self] in self?.openFindBar() }),
                 PaletteItem(id: "clear-notifs", title: "Mark All Notifications Read", subtitle: "Clear all rings and badges", shortcut: nil, icon: "bell.slash", action: { [weak self] in self?.clearAllNotifications() }),
                 PaletteItem(id: "shortcuts-help", title: "Keyboard Shortcuts Reference", subtitle: "View all vmux shortcuts", shortcut: nil, icon: "keyboard", action: { [weak self] in self?.showShortcutsSheet = true })
             ]
@@ -1514,6 +1961,11 @@ final class AppStore {
                 id: ws.id,
                 customName: ws.customName,
                 isMarkedDone: ws.isMarkedDone,
+                groupName: ws.groupName,
+                notes: ws.notes,
+                todos: ws.todos,
+                sshHost: ws.sshHost,
+                sshTransport: ws.sshTransport,
                 root: ws.root,
                 focusedPaneID: ws.focusedPaneID,
                 panes: persistedPanes
@@ -1523,6 +1975,9 @@ final class AppStore {
         let state = PersistedAppState(
             sidebarWidth: sidebarWidth,
             showSidebar: showSidebar,
+            showRightSidebar: showRightSidebar,
+            rightSidebarWidth: rightSidebarWidth,
+            collapsedGroups: Array(collapsedGroups),
             agentCommand: agentCommand,
             pinnedFolders: pinnedFolders,
             dockApps: dockApps,
@@ -1587,6 +2042,9 @@ final class AppStore {
 
         sidebarWidth = min(max(state.sidebarWidth, VmuxTheme.minSidebarWidth), VmuxTheme.maxSidebarWidth)
         showSidebar = state.showSidebar
+        showRightSidebar = state.showRightSidebar ?? false
+        rightSidebarWidth = min(max(state.rightSidebarWidth ?? 340, 260), 540)
+        collapsedGroups = Set(state.collapsedGroups ?? [])
         agentCommand = state.agentCommand.isEmpty ? "agy" : state.agentCommand
         pinnedFolders = state.pinnedFolders
         dockApps = state.dockApps.isEmpty ? Self.discoverDefaultDockApps() : state.dockApps
@@ -1658,6 +2116,11 @@ final class AppStore {
                 initialPaneID: firstPaneID
             )
             ws.isMarkedDone = pws.isMarkedDone
+            ws.groupName = pws.groupName
+            ws.notes = pws.notes ?? ""
+            ws.todos = pws.todos ?? []
+            ws.sshHost = pws.sshHost
+            ws.sshTransport = pws.sshTransport
             ws.root = pws.root
             ws.focusedPaneID = pws.root.contains(paneID: pws.focusedPaneID) ? pws.focusedPaneID : firstPaneID
             workspaces.append(ws)
@@ -1995,6 +2458,11 @@ final class AppStore {
             }
             surf.gitBranch = telemetry.gitBranch
             surf.gitDirty = telemetry.gitDirty
+            if let pr = telemetry.prInfo {
+                surf.prInfo = pr
+            } else if telemetry.gitBranch == nil {
+                surf.prInfo = nil
+            }
 
             if !initializedPortBaseline.contains(surfID) {
                 initializedPortBaseline.insert(surfID)
@@ -2041,6 +2509,10 @@ final class AppStore {
         }
 
         dailyTokensTotal = summary.todayTotalTokens + manualReportedTokens
+
+        if showRightSidebar && rightSidebarTab == .changes {
+            refreshDiffInspector()
+        }
 
         if Date().timeIntervalSince(lastPersistenceSaveDate) >= 4.0 {
             savePersistedState()
@@ -2448,6 +2920,60 @@ final class AppStore {
         case "clear_notifications":
             clearAllNotifications()
             return .success(id: request.id)
+
+        case "reopen_closed":
+            let ok = reopenLastClosedItem()
+            return ok
+                ? .success(id: request.id, data: .object([
+                    "workspace_count": .int(workspaces.count),
+                    "pane_count": .int(selectedWorkspace?.paneIDs.count ?? 0)
+                ]))
+                : .failure(id: request.id, error: "Closed history stack is empty")
+
+        case "git_diff":
+            let ws = resolveWorkspace(from: request.params)
+            let cwd = request.params["cwd"] ?? ws.flatMap { primarySurface(for: $0)?.cwd } ?? NSHomeDirectory()
+            let files = await GitDiffService.shared.changedFiles(in: cwd)
+            let arr: [JSONValue] = files.map { f in
+                .object([
+                    "status": .string(f.status),
+                    "path": .string(f.path),
+                    "added": .int(f.added),
+                    "deleted": .int(f.deleted)
+                ])
+            }
+            var firstDiff = ""
+            if let targetPath = request.params["path"] {
+                let st = files.first(where: { $0.path == targetPath })?.status ?? "M"
+                firstDiff = await GitDiffService.shared.unifiedDiff(for: targetPath, status: st, in: cwd)
+            } else if let first = files.first {
+                firstDiff = await GitDiffService.shared.unifiedDiff(for: first.path, status: first.status, in: cwd)
+            }
+            return .success(id: request.id, data: .object([
+                "cwd": .string(cwd),
+                "changed_count": .int(files.count),
+                "files": .array(arr),
+                "diff": .string(firstDiff)
+            ]))
+
+        case "restore_session":
+            if let exportPath = request.params["export"] {
+                do {
+                    try exportSession(to: exportPath)
+                    return .success(id: request.id, data: .object(["exported": .string(exportPath)]))
+                } catch {
+                    return .failure(id: request.id, error: error.localizedDescription)
+                }
+            }
+            if let fromPath = request.params["from"] {
+                do {
+                    let count = try importSession(from: fromPath)
+                    return .success(id: request.id, data: .object(["imported_workspaces": .int(count)]))
+                } catch {
+                    return .failure(id: request.id, error: error.localizedDescription)
+                }
+            }
+            return .failure(id: request.id, error: "Pass --export <path> or --from <path>")
 
         case "report_tokens":
             guard let ws = resolveWorkspace(from: request.params) else {

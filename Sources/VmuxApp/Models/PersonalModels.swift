@@ -105,6 +105,11 @@ struct PersistedWorkspace: Codable, Equatable, Sendable {
     let id: UUID
     let customName: String?
     let isMarkedDone: Bool
+    var groupName: String? = nil
+    var notes: String? = nil
+    var todos: [WorkspaceTodoItem]? = nil
+    var sshHost: String? = nil
+    var sshTransport: String? = nil
     let root: SplitNode
     let focusedPaneID: UUID
     let panes: [PersistedPaneGroup]
@@ -113,6 +118,9 @@ struct PersistedWorkspace: Codable, Equatable, Sendable {
 struct PersistedAppState: Codable, Equatable, Sendable {
     var sidebarWidth: CGFloat
     var showSidebar: Bool
+    var showRightSidebar: Bool? = nil
+    var rightSidebarWidth: CGFloat? = nil
+    var collapsedGroups: [String]? = nil
     var agentCommand: String
     var pinnedFolders: [PinnedFolderItem]
     var dockApps: [DockAppItem]
@@ -122,4 +130,15 @@ struct PersistedAppState: Codable, Equatable, Sendable {
     var tokenResetCutoffTimestamp: Double?
     var selectedWorkspaceID: UUID?
     var workspaces: [PersistedWorkspace]
+}
+
+enum RightSidebarTab: String, CaseIterable, Sendable {
+    case changes = "Changes"
+    case files = "Files"
+    case notes = "Notes"
+}
+
+enum ClosedItemEntry: Sendable {
+    case surface(PersistedSurface, workspaceID: UUID, paneID: UUID)
+    case workspace(PersistedWorkspace)
 }

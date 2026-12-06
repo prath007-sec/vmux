@@ -6,6 +6,7 @@ struct PaneTelemetry: Sendable {
     let gitBranch: String?
     let gitDirty: Bool
     let listeningPorts: [Int]
+    let prInfo: WorkspacePRInfo?
 }
 
 struct TokenTelemetrySample: Sendable {
@@ -23,17 +24,85 @@ actor SystemMonitor {
     private var prevNiceTicks: UInt32 = 0
     private var hasPrevCPUSample: Bool = false
     private var gitCache: [String: (date: Date, branch: String?, dirty: Bool)] = [:]
+    private var prCache: [String: (date: Date, info: WorkspacePRInfo?)] = [:]
 
     func inspect(shellPID: pid_t?, fallbackCWD: String, isAppActive: Bool = true) async -> PaneTelemetry {
         let resolvedCWD = shellPID.flatMap { Self.currentWorkingDirectory(for: $0) } ?? fallbackCWD
         let gitInfo = cachedGitStatus(at: resolvedCWD, isAppActive: isAppActive)
         let ports = shellPID.map { Self.listeningPorts(forTreeRootedAt: $0) } ?? []
+        let prInfo = (isAppActive && gitInfo != nil)
+            ? cachedPRStatus(at: resolvedCWD, branch: gitInfo!.branch)
+            : nil
         return PaneTelemetry(
             cwd: resolvedCWD,
             gitBranch: gitInfo?.branch,
             gitDirty: gitInfo?.dirty ?? false,
-            listeningPorts: ports
+            listeningPorts: ports,
+            prInfo: prInfo
         )
+    }
+
+    private func cachedPRStatus(at path: String, branch: String) -> WorkspacePRInfo? {
+        guard !branch.isEmpty, branch != "HEAD" else { return nil }
+        let key = "\(path)::\(branch)"
+        let now = Date()
+        if let entry = prCache[key], now.timeIntervalSince(entry.date) < 30.0 {
+            return entry.info
+        }
+        let fresh = Self.fetchPRInfo(at: path)
+        prCache[key] = (now, fresh)
+        return fresh
+    }
+
+    private static func fetchPRInfo(at path: String) -> WorkspacePRInfo? {
+        let ghPaths = ["/opt/homebrew/bin/gh", "/usr/local/bin/gh"]
+        guard let ghBin = ghPaths.first(where: { FileManager.default.isExecutableFile(atPath: $0) }) else {
+            return nil
+        }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: ghBin)
+        proc.arguments = ["pr", "view", "--json", "number,state,url,statusCheckRollup"]
+        proc.currentDirectoryURL = URL(fileURLWithPath: path)
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        proc.standardOutput = outPipe
+        proc.standardError = errPipe
+        do {
+            try proc.run()
+        } catch {
+            return nil
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let number = obj["number"] as? Int else {
+            return nil
+        }
+        let state = (obj["state"] as? String) ?? "OPEN"
+        let url = (obj["url"] as? String) ?? ""
+        var ci: PRCIStatus = .none
+        if let checks = obj["statusCheckRollup"] as? [[String: Any]], !checks.isEmpty {
+            var sawPending = false
+            var sawPassing = false
+            var sawFailing = false
+            for chk in checks {
+                let conclusion = ((chk["conclusion"] as? String) ?? "").uppercased()
+                let status = ((chk["status"] as? String) ?? "").uppercased()
+                let stateStr = ((chk["state"] as? String) ?? "").uppercased()
+                if conclusion == "FAILURE" || conclusion == "TIMED_OUT" || stateStr == "FAILURE" || stateStr == "ERROR" {
+                    sawFailing = true
+                } else if status == "IN_PROGRESS" || status == "QUEUED" || stateStr == "PENDING" {
+                    sawPending = true
+                } else if conclusion == "SUCCESS" || stateStr == "SUCCESS" {
+                    sawPassing = true
+                }
+            }
+            if sawFailing { ci = .failing }
+            else if sawPending { ci = .pending }
+            else if sawPassing { ci = .passing }
+        }
+        return WorkspacePRInfo(number: number, state: state, url: url, ciStatus: ci)
     }
 
     private func cachedGitStatus(at path: String, isAppActive: Bool) -> (branch: String, dirty: Bool)? {

@@ -100,6 +100,15 @@ struct VmuxCLI {
             }
         case "clear-notifications":
             command = "clear_notifications"
+        case "reopen-closed":
+            command = "reopen_closed"
+        case "diff":
+            command = "git_diff"
+            if params["path"] == nil, let first = positionals.first {
+                params["path"] = first
+            }
+        case "restore-session":
+            command = "restore_session"
         case "report-tokens":
             command = "report_tokens"
         case "screenshot":
@@ -277,6 +286,9 @@ struct VmuxCLI {
           vmux read-screen [--lines 120] [--surface <surface:N>]
           vmux notify [--title <title>] [--body <body>]
           vmux clear-notifications
+          vmux reopen-closed
+          vmux diff [<path>] [--workspace <ref>]
+          vmux restore-session --export <path> | --from <path>
           vmux report-tokens --tokens <int> [--context <pct>] [--model <str>]
           vmux browser open <url>
           vmux browser reload

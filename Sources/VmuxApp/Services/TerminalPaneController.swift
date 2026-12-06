@@ -96,6 +96,8 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     private var currentCols: UInt16 = 80
     private var currentRows: UInt16 = 24
 
+    private var fontFamilyName: String?
+
     init(
         surfaceID: UUID,
         paneID: UUID,
@@ -108,6 +110,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         self.surfaceID = surfaceID
         self.paneID = paneID
         self.workspaceID = workspaceID
+        self.fontFamilyName = ghosttyConfig.fontFamily
         self.terminalView = VmuxTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         super.init()
 
@@ -326,6 +329,24 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
             targetWindow.makeFirstResponder(terminalView)
         }
         terminalView.needsDisplay = true
+    }
+
+    func setFontSize(_ size: CGFloat) {
+        let clamped = min(max(size, 9), 30)
+        if let family = fontFamilyName, let customFont = NSFont(name: family, size: clamped) {
+            terminalView.font = customFont
+        } else if let menlo = NSFont(name: "Menlo-Regular", size: clamped) {
+            terminalView.font = menlo
+        } else {
+            terminalView.font = NSFont.monospacedSystemFont(ofSize: clamped, weight: .regular)
+        }
+        refreshSizeAndDisplay()
+    }
+
+    func clearScrollback() {
+        let seq = Array("\u{001B}[3J\u{001B}[H\u{001B}[2J".utf8)
+        terminalView.feed(byteArray: seq[...])
+        sendText("clear\n")
     }
 
     func refreshSizeAndDisplay() {

@@ -6,6 +6,29 @@ enum SurfaceKind: String, Codable, Sendable {
     case browser
 }
 
+enum PRCIStatus: String, Codable, Equatable, Sendable {
+    case none, passing, failing, pending
+}
+
+struct WorkspacePRInfo: Codable, Equatable, Sendable {
+    let number: Int
+    let state: String
+    let url: String
+    let ciStatus: PRCIStatus
+}
+
+struct WorkspaceTodoItem: Codable, Identifiable, Equatable, Sendable {
+    let id: UUID
+    var text: String
+    var isDone: Bool
+
+    init(id: UUID = UUID(), text: String, isDone: Bool = false) {
+        self.id = id
+        self.text = text
+        self.isDone = isDone
+    }
+}
+
 /// A Surface is an individual tab inside a Pane (either a Terminal or an embedded Browser).
 @Observable
 final class SurfaceModel: Identifiable {
@@ -29,6 +52,7 @@ final class SurfaceModel: Identifiable {
     var detectedTokens: Int = 0
     var contextPercent: Double? = nil
     var detectedModel: String? = nil
+    var prInfo: WorkspacePRInfo? = nil
 
     init(
         id: UUID = UUID(),
@@ -148,6 +172,12 @@ final class WorkspaceModel: Identifiable {
     let shortNumber: Int
     var customName: String?
     var isMarkedDone: Bool = false
+    var groupName: String? = nil
+    var notes: String = ""
+    var todos: [WorkspaceTodoItem] = []
+    var sshHost: String? = nil
+    var sshTransport: String? = nil
+    var forwardedPorts: [Int] = []
     var root: SplitNode
     var focusedPaneID: UUID
     var zoomedPaneID: UUID?
