@@ -121,6 +121,15 @@ struct VmuxApp: App {
                 }
                 .keyboardShortcut("e", modifiers: [.command, .option])
 
+                Button("Agent Inbox & Subagents") {
+                    store.toggleRightSidebar(tab: .agents)
+                }
+                .keyboardShortcut("a", modifiers: [.command, .option])
+
+                Button("Fork Workspace") {
+                    _ = store.forkWorkspace(store.selectedWorkspaceID, useGitWorktree: false)
+                }
+
                 Button("Reopen Closed Tab / Workspace") {
                     _ = store.reopenLastClosedItem()
                 }

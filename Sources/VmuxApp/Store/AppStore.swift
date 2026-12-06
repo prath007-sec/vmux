@@ -89,6 +89,14 @@ final class AppStore {
     var browserBookmarks: [BrowserBookmarkItem] = []
     var globalUserCommands: [VmuxProjectCommand] = []
 
+    // Wave 3: Multi-Agent Inbox, Inter-Agent Bus, Events & Settings Banner
+    var agentRuns: [AgentRunItem] = []
+    var agentMessages: [AgentBusMessage] = []
+    var eventLog: [VmuxEventEntry] = []
+    var newSubagentRoleDraft: String = ""
+    var newSubagentPromptDraft: String = ""
+    var statusBannerMessage: String = ""
+
     var activeCanvasHex: String {
         if themePreset == .matteDark {
             return ghosttyConfig.backgroundHex
@@ -922,7 +930,10 @@ final class AppStore {
             customTitle: s.customTitle,
             cwd: s.cwd,
             urlString: s.urlString,
-            scrollbackSnapshot: snapshot
+            scrollbackSnapshot: snapshot,
+            lastAgentProvider: s.lastAgentProvider,
+            lastAgentSessionID: s.lastAgentSessionID,
+            autoResumeCommand: s.autoResumeCommand
         )
     }
 
@@ -984,8 +995,12 @@ final class AppStore {
                     kind: ps.kind,
                     customTitle: ps.customTitle,
                     cwd: ps.cwd,
-                    urlString: ps.urlString
+                    urlString: ps.urlString,
+                    customCommand: ps.autoResumeCommand
                 )
+                surface.lastAgentProvider = ps.lastAgentProvider
+                surface.lastAgentSessionID = ps.lastAgentSessionID
+                surface.autoResumeCommand = ps.autoResumeCommand
                 surfaces[surface.id] = surface
                 builtSurfaceIDs.append(surface.id)
                 if ps.id == pp.selectedSurfaceID {
@@ -1585,6 +1600,195 @@ final class AppStore {
         browserControllers[surf.id]?.reload()
     }
 
+    // MARK: - Wave 3: Multi-Agent Subagents, Bus, Events, Fork & Hooks
+
+    func recordEvent(_ kind: String, detail: String, workspaceID: UUID? = nil) {
+        eventLog.insert(VmuxEventEntry(id: UUID(), kind: kind, detail: detail, workspaceID: workspaceID, timestamp: Date()), at: 0)
+        if eventLog.count > 200 {
+            eventLog.removeLast(eventLog.count - 200)
+        }
+    }
+
+    func spawnSubagentFromUI() {
+        let role = newSubagentRoleDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        let resolvedRole = role.isEmpty ? "subagent-\(agentRuns.count + 1)" : role
+        newSubagentRoleDraft = ""
+        _ = spawnSubagentPane(role: resolvedRole, command: agentCommand, cwd: nil, placement: "right", workspaceID: selectedWorkspaceID)
+    }
+
+    @discardableResult
+    func spawnSubagentPane(
+        role: String,
+        command: String?,
+        cwd: String?,
+        placement: String = "right",
+        workspaceID: UUID? = nil
+    ) -> SurfaceModel? {
+        let targetWS = workspaceID.flatMap { id in workspaces.first(where: { $0.id == id }) } ?? selectedWorkspace
+        let resolvedCMD = (command?.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0.isEmpty ? nil : $0 } ?? agentCommand
+        let spawnSurface: SurfaceModel?
+
+        switch placement.lowercased() {
+        case "workspace":
+            let ws = createWorkspace(customName: "🤖 \(role)", cwd: cwd ?? primarySurface(for: targetWS!)?.cwd ?? NSHomeDirectory(), command: resolvedCMD, select: true)
+            spawnSurface = paneGroups[ws.focusedPaneID].flatMap { surfaces[$0.selectedSurfaceID] }
+        case "tab":
+            spawnSurface = addSurface(in: targetWS?.id, paneID: targetWS?.focusedPaneID, kind: .terminal, command: resolvedCMD, select: true)
+        case "down", "vertical":
+            if let ws = targetWS {
+                spawnSurface = splitPane(workspaceID: ws.id, targetPaneID: ws.focusedPaneID, direction: .vertical, kind: .terminal, command: resolvedCMD)
+            } else {
+                spawnSurface = nil
+            }
+        default:
+            if let ws = targetWS {
+                spawnSurface = splitPane(workspaceID: ws.id, targetPaneID: ws.focusedPaneID, direction: .horizontal, kind: .terminal, command: resolvedCMD)
+            } else {
+                spawnSurface = nil
+            }
+        }
+
+        guard let surf = spawnSurface,
+              let wsID = findWorkspaceID(forSurfaceID: surf.id),
+              let pid = findPaneID(forSurfaceID: surf.id, in: wsID) else {
+            return nil
+        }
+
+        surf.customTitle = "🤖 \(role)"
+        surf.lastAgentProvider = resolvedCMD
+        let run = AgentRunItem(
+            id: UUID(),
+            role: role,
+            cli: resolvedCMD,
+            workspaceID: wsID,
+            paneID: pid,
+            surfaceID: surf.id,
+            status: "running",
+            startedAt: Date()
+        )
+        agentRuns.insert(run, at: 0)
+        recordEvent("agent.spawn", detail: "\(role) (\(resolvedCMD))", workspaceID: wsID)
+        savePersistedState()
+        return surf
+    }
+
+    @discardableResult
+    func forkWorkspace(_ workspaceID: UUID?, newName: String? = nil, useGitWorktree: Bool = false) -> WorkspaceModel? {
+        guard let sourceWS = workspaceID.flatMap({ id in workspaces.first(where: { $0.id == id }) }) ?? selectedWorkspace,
+              var snap = makePersistedWorkspaceSnapshot(sourceWS) else {
+            return nil
+        }
+
+        if useGitWorktree, let baseCWD = primarySurface(for: sourceWS)?.cwd {
+            let shortToken = String(UUID().uuidString.prefix(4)).lowercased()
+            if let rootPath = gitTopLevelSync(at: baseCWD) {
+                let worktreePath = "\(rootPath)-fork-\(shortToken)"
+                let branchName = "fork/\(shortToken)"
+                if createGitWorktreeSync(repoRoot: rootPath, worktreePath: worktreePath, branchName: branchName) {
+                    let remappedPanes: [PersistedPaneGroup] = snap.panes.map { pg in
+                        let remappedSurfs = pg.surfaces.map { s in
+                            PersistedSurface(
+                                id: s.id,
+                                kind: s.kind,
+                                customTitle: s.customTitle,
+                                cwd: s.kind == .terminal ? worktreePath : s.cwd,
+                                urlString: s.urlString,
+                                scrollbackSnapshot: s.scrollbackSnapshot,
+                                lastAgentProvider: s.lastAgentProvider,
+                                lastAgentSessionID: s.lastAgentSessionID,
+                                autoResumeCommand: s.autoResumeCommand
+                            )
+                        }
+                        return PersistedPaneGroup(id: pg.id, selectedSurfaceID: pg.selectedSurfaceID, surfaces: remappedSurfs)
+                    }
+                    snap = PersistedWorkspace(
+                        id: snap.id,
+                        customName: snap.customName,
+                        isMarkedDone: snap.isMarkedDone,
+                        groupName: snap.groupName,
+                        notes: snap.notes,
+                        todos: snap.todos,
+                        sshHost: snap.sshHost,
+                        sshTransport: snap.sshTransport,
+                        root: snap.root,
+                        focusedPaneID: snap.focusedPaneID,
+                        panes: remappedPanes
+                    )
+                }
+            }
+        }
+
+        let beforeCount = workspaces.count
+        restoreWorkspaceFromSnapshot(snap, regenerateIDs: true, select: true)
+        guard workspaces.count > beforeCount, let forked = workspaces.last else { return nil }
+        forked.customName = newName ?? "\(workspaceDisplayTitle(sourceWS)) (fork)"
+        recordEvent("workspace.fork", detail: workspaceDisplayTitle(forked), workspaceID: forked.id)
+        savePersistedState()
+        return forked
+    }
+
+    private func gitTopLevelSync(at cwd: String) -> String? {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = ["-C", cwd, "rev-parse", "--show-toplevel"]
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = Pipe()
+        try? proc.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        guard proc.terminationStatus == 0 else { return nil }
+        let path = String(data: data, encoding: .utf8)?.trimmingCharacters(in: .whitespacesAndNewlines)
+        return (path?.isEmpty == false) ? path : nil
+    }
+
+    private func createGitWorktreeSync(repoRoot: String, worktreePath: String, branchName: String) -> Bool {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/git")
+        proc.arguments = ["-C", repoRoot, "worktree", "add", "-b", branchName, worktreePath]
+        proc.standardOutput = Pipe()
+        proc.standardError = Pipe()
+        try? proc.run()
+        proc.waitUntilExit()
+        return proc.terminationStatus == 0
+    }
+
+    @discardableResult
+    func installHooksAndSkill() -> String {
+        let skillDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(".gemini/config/skills/vmux-subagents", isDirectory: true)
+        let skillURL = skillDir.appendingPathComponent("SKILL.md")
+        let content = """
+        ---
+        name: vmux-subagents
+        description: Spawn, monitor, message, and orchestrate visible subagent split panes, workspaces, diffs, and browser automation inside vmux whenever $TERM_PROGRAM is vmux or the user asks to open subagents in separate windows or splits.
+        ---
+
+        # Vmux Multi-Agent & Subagent Orchestrator
+
+        You are running inside `vmux` (`TERM_PROGRAM=vmux`). When asked to run subagents in separate panes/windows, split workspaces, or inspect UI/diffs, use the `vmux` CLI directly:
+
+        - Spawn visible subagent split: `vmux spawn-agent <role> --direction right|down|tab|workspace --command "agy"`
+        - Check active agents: `vmux agents`
+        - Send output / keys to a pane: `vmux send --surface <surface:N> "<text>"`
+        - Read pane output: `vmux read-screen --surface <surface:N>`
+        - Send inter-agent message: `vmux msg send --to <role> "<message>" [--deliver true]`
+        - Check inbox & events: `vmux msg inbox` / `vmux events`
+        - Ring notification badge when done: `vmux notify --title "Done" --body "Summary"`
+        - Browser automation: `vmux browser open <url>` / `snapshot` / `fill <@ref> <val>` / `click <@ref>` / `console`
+        - Review git changes: `vmux diff`
+        - Fork workspace cleanly: `vmux fork [--worktree]`
+        """
+        do {
+            try FileManager.default.createDirectory(at: skillDir, withIntermediateDirectories: true)
+            try content.write(to: skillURL, atomically: true, encoding: .utf8)
+            recordEvent("hooks.setup", detail: "Installed vmux-subagents skill")
+            return skillURL.path
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
     // MARK: - Focus History (<- and -> in Sidebar Header)
 
     private func recordFocusHistory(workspaceID: UUID, paneID: UUID, surfaceID: UUID) {
@@ -1698,6 +1902,9 @@ final class AppStore {
                 PaletteItem(id: "reopen-closed", title: "Reopen Closed Tab / Workspace", subtitle: "Restore last closed terminal or workspace", shortcut: "⇧⌘T", icon: "arrow.uturn.backward.circle", action: { [weak self] in _ = self?.reopenLastClosedItem() }),
                 PaletteItem(id: "equalize-splits", title: "Equalize Split Panes", subtitle: "Reset split ratios to 50/50", shortcut: "⌃⌘=", icon: "rectangle.split.2x2", action: { [weak self] in self?.equalizeFocusedSplits() }),
                 PaletteItem(id: "flash-pane", title: "Flash Focused Panel", subtitle: "Briefly highlight the active pane", shortcut: "⇧⌘H", icon: "sparkle", action: { [weak self] in self?.flashFocusedPane() }),
+                PaletteItem(id: "agent-inbox", title: "Open Agent Inbox & Subagents", subtitle: "View spawned subagents, messages & events", shortcut: "⌥⌘A", icon: "cpu", action: { [weak self] in self?.toggleRightSidebar(tab: .agents) }),
+                PaletteItem(id: "fork-ws", title: "Fork Workspace", subtitle: "Clone layout and directory into a new workspace", shortcut: nil, icon: "arrow.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: false) }),
+                PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
                 PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
                 PaletteItem(id: "find-buffer", title: "Find in Terminal / Browser", subtitle: "Search text in the focused pane", shortcut: "⌘F", icon: "magnifyingglass", action: { [weak self] in self?.openFindBar() }),
@@ -2214,15 +2421,19 @@ final class AppStore {
                 var builtSurfaceIDs: [UUID] = []
                 for ps in pp.surfaces {
                     let surfNum = nextSurfaceNum; nextSurfaceNum += 1
-                    let surface = SurfaceModel(
+                    let surf = SurfaceModel(
                         id: ps.id,
                         shortNumber: surfNum,
                         kind: ps.kind,
                         customTitle: ps.customTitle,
                         cwd: ps.cwd,
                         urlString: ps.urlString,
-                        customCommand: nil
+                        customCommand: ps.autoResumeCommand ?? ((autoResumeAgents && ps.lastAgentProvider != nil) ? ps.lastAgentProvider : nil)
                     )
+                    surf.lastAgentProvider = ps.lastAgentProvider
+                    surf.lastAgentSessionID = ps.lastAgentSessionID
+                    surf.autoResumeCommand = ps.autoResumeCommand
+                    let surface = surf
                     surfaces[surface.id] = surface
                     builtSurfaceIDs.append(surface.id)
                     switch ps.kind {
@@ -3330,6 +3541,133 @@ final class AppStore {
             }
             browser.goForward()
             return .success(id: request.id)
+
+        case "spawn_agent":
+            let role = request.params["role"] ?? "subagent-\(agentRuns.count + 1)"
+            let cmd = request.params["command"]
+            let cwd = request.params["cwd"]
+            let placement = request.params["direction"] ?? request.params["placement"] ?? "right"
+            let ws = resolveWorkspace(from: request.params)
+            guard let surf = spawnSubagentPane(
+                role: role,
+                command: cmd,
+                cwd: cwd,
+                placement: placement,
+                workspaceID: ws?.id
+            ),
+            let wsID = findWorkspaceID(forSurfaceID: surf.id),
+            let pid = findPaneID(forSurfaceID: surf.id, in: wsID) else {
+                return .failure(id: request.id, error: "Failed to spawn subagent pane")
+            }
+            return .success(id: request.id, data: .object([
+                "role": .string(role),
+                "workspace_id": .string(wsID.uuidString),
+                "pane_id": .string(pid.uuidString),
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)")
+            ]))
+
+        case "list_agents":
+            let items: [JSONValue] = agentRuns.map { run in
+                let surf = surfaces[run.surfaceID]
+                let term = terminalControllers[run.surfaceID]
+                return .object([
+                    "id": .string(run.id.uuidString),
+                    "role": .string(run.role),
+                    "cli": .string(run.cli),
+                    "workspace_id": .string(run.workspaceID.uuidString),
+                    "pane_id": .string(run.paneID.uuidString),
+                    "surface_id": .string(run.surfaceID.uuidString),
+                    "surface_ref": surf.map { .string("surface:\($0.shortNumber)") } ?? .null,
+                    "running": .bool(surf?.isProcessRunning ?? false),
+                    "in_window": .bool(term?.terminalView.window != nil),
+                    "last_output": .string(surf?.lastOutputLine ?? ""),
+                    "cwd": .string(surf?.cwd ?? "")
+                ])
+            }
+            return .success(id: request.id, data: .object(["agents": .array(items)]))
+
+        case "agent_msg":
+            let action = (request.params["action"] ?? "inbox").lowercased()
+            if action == "send" {
+                let from = request.params["from"] ?? "coordinator"
+                let to = request.params["to"] ?? "all"
+                let body = request.params["body"] ?? ""
+                guard !body.isEmpty else {
+                    return .failure(id: request.id, error: "Missing message body")
+                }
+                let msg = AgentBusMessage(id: UUID(), from: from, to: to, body: body, timestamp: Date(), isRead: false)
+                agentMessages.insert(msg, at: 0)
+                if agentMessages.count > 200 { agentMessages.removeLast(agentMessages.count - 200) }
+                recordEvent("agent.msg", detail: "\(from) → \(to): \(body)")
+
+                if let targetRun = agentRuns.first(where: { $0.role.caseInsensitiveCompare(to) == .orderedSame }),
+                   let term = terminalControllers[targetRun.surfaceID] {
+                    if request.params["deliver"] == "true" {
+                        term.sendText(body + "\n")
+                    }
+                    triggerNotification(
+                        workspaceID: targetRun.workspaceID,
+                        paneID: targetRun.paneID,
+                        surfaceID: targetRun.surfaceID,
+                        title: "Message from \(from)",
+                        body: body,
+                        source: "bus"
+                    )
+                }
+                return .success(id: request.id, data: .object([
+                    "id": .string(msg.id.uuidString),
+                    "to": .string(to),
+                    "delivered": .bool(true)
+                ]))
+            } else {
+                let targetFilter = request.params["to"]
+                let filtered = agentMessages.filter { m in
+                    guard let targetFilter, !targetFilter.isEmpty else { return true }
+                    return m.to.caseInsensitiveCompare(targetFilter) == .orderedSame || m.to == "all"
+                }
+                let arr: [JSONValue] = filtered.prefix(50).map { m in
+                    .object([
+                        "id": .string(m.id.uuidString),
+                        "from": .string(m.from),
+                        "to": .string(m.to),
+                        "body": .string(m.body)
+                    ])
+                }
+                return .success(id: request.id, data: .object(["messages": .array(arr)]))
+            }
+
+        case "list_events":
+            let limit = Int(request.params["limit"] ?? "40") ?? 40
+            let arr: [JSONValue] = eventLog.prefix(limit).map { ev in
+                .object([
+                    "kind": .string(ev.kind),
+                    "detail": .string(ev.detail),
+                    "workspace_id": ev.workspaceID.map { .string($0.uuidString) } ?? .null
+                ])
+            }
+            return .success(id: request.id, data: .object(["events": .array(arr)]))
+
+        case "fork_workspace":
+            let ws = resolveWorkspace(from: request.params)
+            let useWorktree = request.params["worktree"] == "true"
+            let name = request.params["name"]
+            guard let forked = forkWorkspace(ws?.id, newName: name, useGitWorktree: useWorktree) else {
+                return .failure(id: request.id, error: "Failed to fork workspace")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(forked.id.uuidString),
+                "workspace_ref": .string("workspace:\(forked.shortNumber)"),
+                "name": .string(workspaceDisplayTitle(forked)),
+                "cwd": .string(primarySurface(for: forked)?.cwd ?? "")
+            ]))
+
+        case "hooks_setup":
+            let path = installHooksAndSkill()
+            return .success(id: request.id, data: .object([
+                "skill_path": .string(path),
+                "default_agent": .string(agentCommand)
+            ]))
 
         default:
             return .failure(id: request.id, error: "Unknown command: \(request.command)")

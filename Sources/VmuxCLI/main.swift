@@ -5,6 +5,12 @@ import VmuxProtocol
 @main
 struct VmuxCLI {
     static func main() {
+        let invokedName = URL(fileURLWithPath: CommandLine.arguments[0]).lastPathComponent
+        if invokedName == "tmux" {
+            runTmuxCompatShim(Array(CommandLine.arguments.dropFirst()))
+            return
+        }
+
         let args = Array(CommandLine.arguments.dropFirst())
         guard let subcommand = args.first else {
             printUsage()
@@ -169,6 +175,29 @@ struct VmuxCLI {
             let shell = positionals.first ?? "zsh"
             printCompletion(shell: shell)
             exit(0)
+        case "spawn-agent":
+            command = "spawn_agent"
+            if params["role"] == nil, let first = positionals.first {
+                params["role"] = first
+            }
+        case "agents":
+            command = "list_agents"
+        case "msg":
+            command = "agent_msg"
+            let action = positionals.first ?? "inbox"
+            params["action"] = action
+            if action == "send" && params["body"] == nil && positionals.count >= 2 {
+                params["body"] = positionals.dropFirst().joined(separator: " ")
+            }
+        case "events":
+            command = "list_events"
+        case "fork":
+            command = "fork_workspace"
+        case "hooks":
+            command = "hooks_setup"
+        case "agent-teams":
+            runAgentTeamsExec(rest)
+            exit(0)
         default:
             fputs("Unknown command: \(subcommand)\n", stderr)
             printUsage()
@@ -330,8 +359,141 @@ struct VmuxCLI {
           vmux browser network [--clear]
           vmux browser screenshot [<path>]
           vmux browser back | forward | reload | url | eval <javascript>
+          vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
+          vmux agents
+          vmux msg send --to <role> <body> [--deliver true]
+          vmux msg inbox [--to <role>]
+          vmux events
+          vmux fork [--worktree] [--name <name>]
+          vmux hooks setup
+          vmux agent-teams [<agent-cmd...>]
           vmux completion zsh|bash|fish
         """)
+    }
+
+    private static func runAgentTeamsExec(_ args: [String]) {
+        let cliDir = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent()
+        let shimDir1 = cliDir.deletingLastPathComponent().appendingPathComponent("agent-shims").path
+        let shimDir2 = "/Applications/Vmux.app/Contents/Resources/agent-shims"
+        let shimDir = FileManager.default.fileExists(atPath: shimDir1) ? shimDir1 : shimDir2
+        let existingPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
+        setenv("PATH", "\(shimDir):\(existingPath)", 1)
+        setenv("TMUX", "\(VmuxDefaults.socketPath),\(getpid()),0", 1)
+        let cmdArgs = args.isEmpty ? ["agy"] : args
+        let cArgs: [UnsafeMutablePointer<CChar>?] = cmdArgs.map { strdup($0) } + [nil]
+        execvp(cmdArgs[0], cArgs)
+        perror("vmux agent-teams exec failed")
+        exit(1)
+    }
+
+    private static func runTmuxCompatShim(_ args: [String]) {
+        guard let sub = args.first else { exit(0) }
+        if sub == "-V" || sub == "-v" {
+            print("tmux 3.4 (vmux-shim)")
+            exit(0)
+        }
+        let rest = Array(args.dropFirst())
+        var params = defaultEnvParams()
+        func parseTmux(_ argv: [String]) -> (opts: [String: String], bools: Set<String>, pos: [String]) {
+            var opts: [String: String] = [:]
+            var bools: Set<String> = []
+            var pos: [String] = []
+            var i = 0
+            let takesVal: Set<String> = ["-t", "-c", "-F", "-l", "-p", "-n", "-s"]
+            while i < argv.count {
+                let a = argv[i]
+                if a.hasPrefix("-") && a.count >= 2 {
+                    if takesVal.contains(a), i + 1 < argv.count {
+                        opts[a] = argv[i + 1]
+                        i += 2
+                        continue
+                    } else {
+                        bools.insert(a)
+                    }
+                } else {
+                    pos.append(a)
+                }
+                i += 1
+            }
+            return (opts, bools, pos)
+        }
+
+        let parsed = parseTmux(rest)
+        if let target = parsed.opts["-t"], target.hasPrefix("%") {
+            params["surface"] = "surface:" + target.dropFirst()
+        }
+
+        switch sub {
+        case "split-window", "splitw":
+            params["direction"] = parsed.bools.contains("-v") ? "down" : "right"
+            if !parsed.pos.isEmpty {
+                params["command"] = parsed.pos.joined(separator: " ")
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "split", params: params), socketPath: VmuxDefaults.socketPath),
+               resp.ok,
+               let ref = resp.data?.objectValue?["surface_ref"]?.stringValue {
+                let num = ref.replacingOccurrences(of: "surface:", with: "")
+                if parsed.bools.contains("-P") {
+                    print("%\(num)")
+                }
+                exit(0)
+            }
+            exit(1)
+
+        case "new-window", "neww":
+            params["type"] = "terminal"
+            if !parsed.pos.isEmpty {
+                params["command"] = parsed.pos.joined(separator: " ")
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "new_surface", params: params), socketPath: VmuxDefaults.socketPath),
+               resp.ok,
+               let ref = resp.data?.objectValue?["surface_ref"]?.stringValue {
+                let num = ref.replacingOccurrences(of: "surface:", with: "")
+                if parsed.bools.contains("-P") {
+                    print("%\(num)")
+                }
+                exit(0)
+            }
+            exit(1)
+
+        case "send-keys", "send":
+            var tokens = parsed.pos
+            var pressEnter = false
+            if tokens.last == "Enter" || tokens.last == "C-m" {
+                pressEnter = true
+                tokens.removeLast()
+            }
+            if tokens == ["C-c"] {
+                params["key"] = "ctrl-c"
+                _ = try? sendRequest(VmuxRequest(command: "send_key", params: params), socketPath: VmuxDefaults.socketPath)
+                exit(0)
+            }
+            params["text"] = tokens.joined(separator: " ")
+            params["newline"] = pressEnter ? "true" : "false"
+            _ = try? sendRequest(VmuxRequest(command: "send", params: params), socketPath: VmuxDefaults.socketPath)
+            exit(0)
+
+        case "capture-pane", "capturep":
+            if let resp = try? sendRequest(VmuxRequest(command: "read_screen", params: params), socketPath: VmuxDefaults.socketPath),
+               let txt = resp.data?.objectValue?["text"]?.stringValue {
+                print(txt)
+                exit(0)
+            }
+            exit(1)
+
+        case "kill-pane", "killp":
+            _ = try? sendRequest(VmuxRequest(command: "close_surface", params: params), socketPath: VmuxDefaults.socketPath)
+            exit(0)
+
+        case "display-message":
+            if let surf = ProcessInfo.processInfo.environment[VmuxDefaults.surfaceEnvVar] {
+                print(surf)
+            }
+            exit(0)
+
+        default:
+            exit(0)
+        }
     }
 
     private static func printCompletion(shell: String) {

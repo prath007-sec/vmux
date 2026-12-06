@@ -93,6 +93,9 @@ struct PersistedSurface: Codable, Equatable, Sendable {
     let cwd: String
     let urlString: String
     var scrollbackSnapshot: String? = nil
+    var lastAgentProvider: String? = nil
+    var lastAgentSessionID: String? = nil
+    var autoResumeCommand: String? = nil
 }
 
 struct PersistedPaneGroup: Codable, Equatable, Sendable {
@@ -136,6 +139,35 @@ enum RightSidebarTab: String, CaseIterable, Sendable {
     case changes = "Changes"
     case files = "Files"
     case notes = "Notes"
+    case agents = "Agents"
+}
+
+struct AgentRunItem: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    var role: String
+    var cli: String
+    var workspaceID: UUID
+    var paneID: UUID
+    var surfaceID: UUID
+    var status: String
+    let startedAt: Date
+}
+
+struct AgentBusMessage: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let from: String
+    let to: String
+    let body: String
+    let timestamp: Date
+    var isRead: Bool
+}
+
+struct VmuxEventEntry: Identifiable, Codable, Equatable, Sendable {
+    let id: UUID
+    let kind: String
+    let detail: String
+    let workspaceID: UUID?
+    let timestamp: Date
 }
 
 enum ClosedItemEntry: Sendable {

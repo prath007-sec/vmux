@@ -53,6 +53,9 @@ final class SurfaceModel: Identifiable {
     var contextPercent: Double? = nil
     var detectedModel: String? = nil
     var prInfo: WorkspacePRInfo? = nil
+    var lastAgentProvider: String? = nil
+    var lastAgentSessionID: String? = nil
+    var autoResumeCommand: String? = nil
 
     init(
         id: UUID = UUID(),

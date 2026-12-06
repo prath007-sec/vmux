@@ -71,6 +71,11 @@ public enum JSONValue: Codable, Equatable, Sendable {
         if case .int(let i) = self { return i }
         return nil
     }
+
+    public var objectValue: [String: JSONValue]? {
+        if case .object(let o) = self { return o }
+        return nil
+    }
 }
 
 public struct VmuxRequest: Codable, Sendable {

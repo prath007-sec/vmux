@@ -27,13 +27,14 @@ BIN_DIR="$("$SWIFT_BIN" build -c "$CONFIG" --show-bin-path)"
 APP_DIR="$ROOT_DIR/dist/Vmux.app"
 
 rm -rf "$APP_DIR" "$ROOT_DIR/dist/bin"
-mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/bin" "$ROOT_DIR/dist/bin"
+mkdir -p "$APP_DIR/Contents/MacOS" "$APP_DIR/Contents/Resources/bin" "$APP_DIR/Contents/Resources/agent-shims" "$ROOT_DIR/dist/bin"
 
 # Keep GUI binary `Vmux` in Contents/MacOS and CLI `vmux` in Resources/bin & dist/bin
-# so they never collide on case-insensitive APFS.
+# plus Mach-O tmux compatibility shim in Resources/agent-shims/tmux
 cp "$BIN_DIR/Vmux" "$APP_DIR/Contents/MacOS/Vmux"
 cp "$BIN_DIR/vmux-cli" "$APP_DIR/Contents/MacOS/vmux-cli"
 cp "$BIN_DIR/vmux-cli" "$APP_DIR/Contents/Resources/bin/vmux"
+cp "$BIN_DIR/vmux-cli" "$APP_DIR/Contents/Resources/agent-shims/tmux"
 cp "$ROOT_DIR/Resources/AppIcon.icns" "$APP_DIR/Contents/Resources/AppIcon.icns"
 cp "$BIN_DIR/vmux-cli" "$ROOT_DIR/dist/vmux-cli"
 cp "$BIN_DIR/vmux-cli" "$ROOT_DIR/dist/bin/vmux"
@@ -85,11 +86,13 @@ plutil -lint "$APP_DIR/Contents/Info.plist"
 if [ "$SIGN_IDENTITY" = "-" ]; then
     echo "Code signing Vmux.app (ad-hoc)..."
     codesign --force --sign - "$APP_DIR/Contents/Resources/bin/vmux"
+    codesign --force --sign - "$APP_DIR/Contents/Resources/agent-shims/tmux"
     codesign --force --sign - "$APP_DIR/Contents/MacOS/vmux-cli"
     codesign --force --entitlements "$ROOT_DIR/vmux.entitlements" --sign - "$APP_DIR"
 else
     echo "Code signing Vmux.app with: $SIGN_IDENTITY"
     codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/bin/vmux"
+    codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/Resources/agent-shims/tmux"
     codesign --force --options runtime --sign "$SIGN_IDENTITY" "$APP_DIR/Contents/MacOS/vmux-cli"
     codesign --force --options runtime --entitlements "$ROOT_DIR/vmux.entitlements" --sign "$SIGN_IDENTITY" "$APP_DIR"
 fi

@@ -104,6 +104,21 @@ struct SettingsSheetView: View {
                                     .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.canvasBg))
                                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.divider, lineWidth: 1))
                             }
+
+                            HStack(spacing: 8) {
+                                Button("Install Subagent Skill & Hooks") {
+                                    let skillPath = store.installHooksAndSkill()
+                                    store.statusBannerMessage = "Installed skill: \(skillPath)"
+                                }
+                                .buttonStyle(.bordered)
+
+                                if !store.statusBannerMessage.isEmpty {
+                                    Text(store.statusBannerMessage)
+                                        .font(.system(size: 10.5))
+                                        .foregroundStyle(VmuxTheme.green)
+                                        .lineLimit(1)
+                                }
+                            }
                         }
                     }
 

@@ -63,6 +63,8 @@ struct RightSidebarView: View {
                 fileTreeInspectorView
             case .notes:
                 notesAndTodosView
+            case .agents:
+                agentsInboxView
             }
         }
         .background(VmuxTheme.sidebarBg)
@@ -346,6 +348,132 @@ struct RightSidebarView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 4)
                                 .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.rowHoverBg.opacity(0.5)))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    }
+
+    // MARK: - Agents Inbox & Events Feed
+
+    private var agentsInboxView: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            VStack(alignment: .leading, spacing: 6) {
+                Text("SPAWN SUBAGENT SPLIT")
+                    .font(.system(size: 10, weight: .semibold))
+                    .foregroundStyle(VmuxTheme.textMuted)
+
+                HStack(spacing: 6) {
+                    TextField("Role (e.g. tester, auth)", text: $store.newSubagentRoleDraft, onCommit: {
+                        store.spawnSubagentFromUI()
+                    })
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 12))
+                    .foregroundStyle(VmuxTheme.textPrimary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.canvasBg))
+                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.divider, lineWidth: 1))
+
+                    Button("Split Right") {
+                        store.spawnSubagentFromUI()
+                    }
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 9)
+                    .padding(.vertical, 5)
+                    .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.activeWorkspaceBlue))
+                    .buttonStyle(.plain)
+                }
+            }
+
+            Rectangle().fill(VmuxTheme.divider).frame(height: 1)
+
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 8) {
+                    Text("AGENTS (\(store.agentRuns.count))")
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(VmuxTheme.textMuted)
+
+                    if store.agentRuns.isEmpty {
+                        Text("No spawned agent panes yet. Use ⇧⌘G, this bar, or `vmux spawn-agent` from any terminal.")
+                            .font(.system(size: 11))
+                            .foregroundStyle(VmuxTheme.textMuted)
+                            .padding(.vertical, 4)
+                    } else {
+                        ForEach(store.agentRuns) { run in
+                            let surf = store.surfaces[run.surfaceID]
+                            VStack(alignment: .leading, spacing: 4) {
+                                HStack(spacing: 6) {
+                                    Circle()
+                                        .fill(surf?.isProcessRunning == true ? VmuxTheme.green : VmuxTheme.textMuted)
+                                        .frame(width: 6, height: 6)
+                                    Text(run.role)
+                                        .font(.system(size: 12, weight: .semibold))
+                                        .foregroundStyle(VmuxTheme.textPrimary)
+                                    Text(run.cli)
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundStyle(VmuxTheme.textSecondary)
+                                    Spacer()
+                                    Button("Jump") {
+                                        store.selectSurface(run.surfaceID, in: run.paneID, workspaceID: run.workspaceID)
+                                    }
+                                    .font(.system(size: 10.5, weight: .semibold))
+                                    .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
+                                    .buttonStyle(.plain)
+                                }
+                                if let line = surf?.lastOutputLine, !line.isEmpty {
+                                    Text(line)
+                                        .font(.system(size: 10.5, design: .monospaced))
+                                        .foregroundStyle(VmuxTheme.textMuted)
+                                        .lineLimit(1)
+                                }
+                            }
+                            .padding(8)
+                            .background(RoundedRectangle(cornerRadius: 6).fill(VmuxTheme.rowHoverBg))
+                        }
+                    }
+
+                    if !store.agentMessages.isEmpty {
+                        Text("MESSAGES (\(store.agentMessages.count))")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(VmuxTheme.textMuted)
+                            .padding(.top, 4)
+
+                        ForEach(store.agentMessages.prefix(15)) { msg in
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("\(msg.from) → \(msg.to)")
+                                    .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                                    .foregroundStyle(Color(hex: "#58A6FF"))
+                                Text(msg.body)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(VmuxTheme.textPrimary)
+                            }
+                            .padding(7)
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.canvasBg))
+                        }
+                    }
+
+                    if !store.eventLog.isEmpty {
+                        Text("EVENTS")
+                            .font(.system(size: 10, weight: .semibold))
+                            .foregroundStyle(VmuxTheme.textMuted)
+                            .padding(.top, 4)
+
+                        ForEach(store.eventLog.prefix(20)) { ev in
+                            HStack(spacing: 6) {
+                                Text(ev.kind)
+                                    .font(.system(size: 10, weight: .medium, design: .monospaced))
+                                    .foregroundStyle(VmuxTheme.amber)
+                                Text(ev.detail)
+                                    .font(.system(size: 10.5))
+                                    .foregroundStyle(VmuxTheme.textSecondary)
+                                    .lineLimit(1)
                             }
                         }
                     }

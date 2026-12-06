@@ -697,6 +697,12 @@ private struct SidebarWorkspaceRow: View {
                 store.renamingWorkspaceID = workspace.id
                 store.renameWorkspaceDraft = store.workspaceDisplayTitle(workspace)
             }
+            Button("Fork Workspace") {
+                _ = store.forkWorkspace(workspace.id, useGitWorktree: false)
+            }
+            Button("Fork Workspace (New Git Worktree)") {
+                _ = store.forkWorkspace(workspace.id, useGitWorktree: true)
+            }
             Button("Workspace Notes & Todos (⌥⌘E)") {
                 store.selectWorkspace(workspace.id)
                 store.rightSidebarTab = .notes
