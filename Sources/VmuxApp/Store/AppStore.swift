@@ -8,6 +8,8 @@ import VmuxProtocol
 enum CommandPaletteMode: Sendable {
     case allCommands
     case workspacesOnly
+    /// Searches the recent output of every terminal.
+    case searchPanes
 }
 
 struct PaletteItem: Identifiable {
@@ -2180,6 +2182,15 @@ final class AppStore {
     }
 
     func paletteItems() -> [PaletteItem] {
+        if commandPaletteMode == .searchPanes {
+            return searchAllPanes(commandPaletteQuery).enumerated().map { index, hit in
+                PaletteItem(
+                    id: "hit-\(index)", title: hit.text, subtitle: hit.place, shortcut: nil,
+                    icon: "text.magnifyingglass",
+                    action: { [weak self] in self?.jumpToSearchHit(hit) }
+                )
+            }
+        }
         var items: [PaletteItem] = []
 
         // Workspaces first
@@ -2244,6 +2255,7 @@ final class AppStore {
                 PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
                 PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
+                PaletteItem(id: "search-panes", title: "Search All Panes…", subtitle: "Find text in the output of every terminal, in any window", shortcut: "⇧⌘F", icon: "text.magnifyingglass", action: { [weak self] in self?.openCommandPalette(mode: .searchPanes) }),
                 PaletteItem(id: "find-buffer", title: "Find in Terminal / Browser", subtitle: "Search text in the focused pane", shortcut: "⌘F", icon: "magnifyingglass", action: { [weak self] in self?.openFindBar() }),
                 PaletteItem(id: "clear-notifs", title: "Mark All Notifications Read", subtitle: "Clear all rings and badges", shortcut: nil, icon: "bell.slash", action: { [weak self] in self?.clearAllNotifications() }),
                 PaletteItem(id: "shortcuts-help", title: "Keyboard Shortcuts Reference", subtitle: "View all vmux shortcuts", shortcut: nil, icon: "keyboard", action: { [weak self] in self?.showShortcutsSheet = true })

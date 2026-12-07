@@ -140,4 +140,54 @@ extension AppStore {
         moving.groupName = destination.groupName
         return moveWorkspace(dragged, toIndex: index)
     }
+
+    // MARK: - Search across panes
+
+    /// Where `query` appears in the recent output of every terminal, the focused workspace's
+    /// panes first.
+    func searchAllPanes(_ query: String, limit: Int = 60) -> [PaneSearchResult] {
+        guard !query.trimmingCharacters(in: .whitespaces).isEmpty else { return [] }
+        var out: [PaneSearchResult] = []
+        let selected = selectedWorkspaceID
+        let ordered = workspaces.sorted { ($0.id == selected ? 0 : 1) < ($1.id == selected ? 0 : 1) }
+        for ws in ordered {
+            for paneID in ws.paneIDs {
+                for surfaceID in paneGroups[paneID]?.surfaceIDs ?? [] {
+                    guard let surf = surfaces[surfaceID], let term = terminalControllers[surfaceID] else { continue }
+                    let place = "\(workspaceDisplayTitle(ws)) · \(surf.displayTitle)"
+                    for hit in PaneSearch.hits(in: term.readScreenText(maxLines: 500), query: query, limit: 8) {
+                        out.append(PaneSearchResult(
+                            workspaceID: ws.id, paneID: paneID, surfaceID: surfaceID,
+                            workspaceNumber: ws.shortNumber, surfaceNumber: surf.shortNumber,
+                            place: place, text: hit.text, query: query
+                        ))
+                        if out.count == limit { return out }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Goes to the pane a search hit is in and starts the find bar there on the same text.
+    func jumpToSearchHit(_ hit: PaneSearchResult) {
+        let window = windowLayout.window(of: hit.workspaceID)
+        if window != activeWindowID { focusWindow(window) }
+        selectSurface(hit.surfaceID, in: hit.paneID, workspaceID: hit.workspaceID)
+        findQuery = hit.query
+        showFindBar = true
+        runFindSearch(forward: false, resetIndex: true)
+    }
+}
+
+struct PaneSearchResult: Equatable {
+    let workspaceID: UUID
+    let paneID: UUID
+    let surfaceID: UUID
+    let workspaceNumber: Int
+    let surfaceNumber: Int
+    /// "workspace · tab", for display.
+    let place: String
+    let text: String
+    let query: String
 }

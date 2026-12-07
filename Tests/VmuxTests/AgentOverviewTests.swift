@@ -51,6 +51,25 @@ import VmuxProtocol
         #expect(WorkspaceOrder.groupChoices(inUse: ["Infra", "agents", " Infra ", ""]) == ["Infra", "agents", "Development", "Review"])
     }
 
+    @Test func searchFindsLinesNewestFirstIgnoringCase() {
+        let text = "npm install\nError: missing module\n  ok\nanother ERROR here  \nlast line"
+        let hits = PaneSearch.hits(in: text, query: "error")
+        #expect(hits == [PaneSearch.Hit(line: 4, text: "another ERROR here"), PaneSearch.Hit(line: 2, text: "Error: missing module")])
+        #expect(PaneSearch.hits(in: text, query: "error", limit: 1).map(\.line) == [4])
+        #expect(PaneSearch.hits(in: text, query: "  ").isEmpty)
+        #expect(PaneSearch.hits(in: text, query: "absent").isEmpty)
+    }
+
+    @Test func aLongLineKeepsThePartAroundTheMatch() {
+        let line = String(repeating: "a", count: 300) + "NEEDLE" + String(repeating: "b", count: 300)
+        let hit = PaneSearch.hits(in: line, query: "needle", width: 60).first
+        #expect(hit?.text.contains("NEEDLE") == true)
+        #expect(hit?.text.hasPrefix("…") == true && hit?.text.hasSuffix("…") == true)
+        #expect((hit?.text.count ?? 0) == 62)
+        let atEnd = PaneSearch.hits(in: String(repeating: "a", count: 300) + "END", query: "end", width: 60).first
+        #expect(atEnd?.text.hasSuffix("END") == true)
+    }
+
     @Test func ageReadsShort() {
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(2)) == "now")
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(45)) == "45s")

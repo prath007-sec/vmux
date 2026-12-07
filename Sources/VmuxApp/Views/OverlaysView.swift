@@ -28,9 +28,11 @@ struct CommandPaletteOverlayView: View {
                         .foregroundStyle(VmuxTheme.iconSecondary)
 
                     TextField(
-                        store.commandPaletteMode == .workspacesOnly
-                            ? "Switch to workspace…"
-                            : "Type a command or workspace…",
+                        store.commandPaletteMode == .searchPanes
+                            ? "Search the output of every terminal…"
+                            : (store.commandPaletteMode == .workspacesOnly
+                                ? "Switch to workspace…"
+                                : "Type a command or workspace…"),
                         text: $store.commandPaletteQuery,
                         onCommit: {
                             let clamped = min(max(store.commandPaletteSelectedIndex, 0), max(items.count - 1, 0))

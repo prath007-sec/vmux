@@ -185,6 +185,21 @@ extension AppStore {
                 "available": .array(VmuxThemePreset.allCases.map { .string($0.rawValue) })
             ]))
 
+        case "search_panes":
+            guard let query = request.params["query"], !query.trimmingCharacters(in: .whitespaces).isEmpty else {
+                return .failure(id: request.id, error: "Missing query")
+            }
+            let hits = searchAllPanes(query, limit: Int(request.params["limit"] ?? "") ?? 60)
+            if request.params["jump"] == "true", let first = hits.first { jumpToSearchHit(first) }
+            return .success(id: request.id, data: .array(hits.map { hit in
+                .object([
+                    "workspace": .string("workspace:\(hit.workspaceNumber)"),
+                    "surface": .string("surface:\(hit.surfaceNumber)"),
+                    "where": .string(hit.place),
+                    "text": .string(hit.text)
+                ])
+            }))
+
         case "agent_overview":
             return .success(id: request.id, data: .array(agentEntries.map(agentEntryJSON)))
 
