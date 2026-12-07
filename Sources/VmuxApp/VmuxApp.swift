@@ -8,7 +8,7 @@ final class VmuxAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
-        NSApp.appearance = NSAppearance(named: .darkAqua)
+        NSApp.appearance = NSAppearance(named: VmuxTheme.palette.isDark ? .darkAqua : .aqua)
         NSApp.activate(ignoringOtherApps: true)
         // `kill` and Ctrl-C quit the normal way, so state is saved and the socket file removed.
         for sig in [SIGTERM, SIGINT] {

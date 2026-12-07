@@ -102,6 +102,7 @@ final class AppStore {
     // Wave 2: Settings, Themes, vmux.json Config & Bookmarks
     var showSettingsSheet: Bool = false
     var themePreset: VmuxThemePreset = .matteDark
+    var socketAccessMode: String = "sameUser"
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
@@ -129,10 +130,7 @@ final class AppStore {
     var sshForwardPortDraft: String = ""
 
     var activeCanvasHex: String {
-        if themePreset == .matteDark {
-            return ghosttyConfig.backgroundHex
-        }
-        return themePreset.canvasHex
+        VmuxTheme.palette.canvas
     }
 
     @ObservationIgnored
@@ -916,6 +914,7 @@ final class AppStore {
         for controller in terminalControllers.values {
             controller.setFontSize(targetSize)
         }
+        saveSettings()
     }
 
     func resetFontSize() {
@@ -923,6 +922,7 @@ final class AppStore {
         for controller in terminalControllers.values {
             controller.setFontSize(ghosttyConfig.fontSize)
         }
+        saveSettings()
     }
 
     func clearFocusedScrollback() {
@@ -1576,9 +1576,13 @@ final class AppStore {
 
     func reloadConfiguration() {
         let cfg = VmuxConfigService.loadGlobalConfig()
-        if let presetRaw = cfg.themePreset, let preset = VmuxThemePreset(rawValue: presetRaw) {
+        if let presetRaw = cfg.themePreset, let preset = VmuxThemePreset.named(presetRaw) {
             themePreset = preset
         }
+        if let offset = cfg.fontSizeOffset {
+            fontSizeOffset = min(max(CGFloat(offset), -4), 14)
+        }
+        socketAccessMode = cfg.socketAccess ?? VmuxSocketServer.AccessMode.sameUser.rawValue
         if let cmd = cfg.agentCommand, !cmd.isEmpty {
             agentCommand = cmd
         }
@@ -1607,14 +1611,78 @@ final class AppStore {
         if let warning = engine.warning {
             recordEvent("config.warning", detail: warning)
         }
+        applyTheme()
+        let size = ghosttyConfig.fontSize + fontSizeOffset
+        for controller in terminalControllers.values { controller.setFontSize(size) }
     }
 
     func setThemePreset(_ preset: VmuxThemePreset) {
         themePreset = preset
-        let bg = NSColor.fromHex(preset == .matteDark ? ghosttyConfig.backgroundHex : preset.canvasHex)
+        applyTheme()
+        saveSettings()
+    }
+
+    /// Puts the current theme into force everywhere: chrome colours, light or dark window
+    /// appearance, and every open terminal.
+    func applyTheme() {
+        let palette = ThemePalette.make(
+            themePreset,
+            terminalBackground: ghosttyConfig.backgroundHex,
+            terminalForeground: ghosttyConfig.foregroundHex
+        )
+        if palette != VmuxTheme.palette { VmuxTheme.palette = palette }
+        let appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
+        NSApp?.appearance = appearance
+        for window in windowRefs.values {
+            window.appearance = appearance
+            window.backgroundColor = NSColor.fromHex(palette.canvas)
+        }
         for controller in terminalControllers.values {
-            controller.backgroundColor = bg.withAlphaComponent(0.999)
+            controller.applyColors(palette)
             controller.refreshSizeAndDisplay()
+        }
+    }
+
+    /// The settings the Settings sheet edits, as they go into the config file.
+    var settingsSnapshot: [String: Any?] {
+        [
+            "themePreset": themePreset.rawValue,
+            "agentCommand": agentCommand,
+            "autoResumeAgents": autoResumeAgents,
+            "notifyMinSeconds": notifyMinSeconds,
+            "notificationCommand": notificationCommand.isEmpty ? nil : notificationCommand,
+            "socketAccess": socketAccessMode == VmuxSocketServer.AccessMode.sameUser.rawValue ? nil : socketAccessMode,
+            "defaultBrowserURL": defaultBrowserURL,
+            "defaultSSHTransport": defaultSSHTransport,
+            "fontSizeOffset": fontSizeOffset == 0 ? nil : Double(fontSizeOffset),
+            "shortcuts": shortcutOverrides.isEmpty ? nil : shortcutOverrides
+        ]
+    }
+
+    /// One string that changes whenever a saved setting does.
+    var settingsFingerprint: String {
+        settingsSnapshot.keys.sorted().map { "\($0)=\(settingsSnapshot[$0].flatMap { $0 }.map { "\($0)" } ?? "")" }.joined(separator: "|")
+    }
+
+    /// Writes the settings to the config file, so they are still there after a relaunch.
+    func saveSettings() {
+        if let mode = VmuxSocketServer.AccessMode(rawValue: socketAccessMode) { VmuxSocketServer.accessMode = mode }
+        if !VmuxConfigService.saveGlobalSettings(settingsSnapshot) {
+            recordEvent("config.warning", detail: "Settings not saved: \(VmuxConfigService.globalConfigURL.path) is not valid JSON")
+        }
+    }
+
+    /// Sets or clears one shortcut override from the Settings sheet.
+    /// `keepEmpty` stores an empty override, which removes the shortcut altogether.
+    func setShortcutOverride(_ id: String, text: String, keepEmpty: Bool = false) {
+        let trimmed = text.trimmingCharacters(in: .whitespaces).lowercased()
+        let isDefault = ShortcutCatalog.all.first(where: { $0.id == id })?.defaultText == trimmed
+        if keepEmpty {
+            shortcutOverrides[id] = ""
+        } else if trimmed.isEmpty || isDefault {
+            shortcutOverrides.removeValue(forKey: id)
+        } else {
+            shortcutOverrides[id] = trimmed
         }
     }
 

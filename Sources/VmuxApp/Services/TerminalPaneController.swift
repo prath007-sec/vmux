@@ -158,8 +158,6 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
     }
 
     private func configureAppearance(_ config: GhosttyUserConfig) {
-        terminalView.appearance = NSAppearance(named: .darkAqua)
-
         if let family = config.fontFamily, let customFont = NSFont(name: family, size: config.fontSize) {
             terminalView.font = customFont
         } else if let menlo = NSFont(name: "Menlo-Regular", size: config.fontSize) {
@@ -168,36 +166,21 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
             terminalView.font = NSFont.monospacedSystemFont(ofSize: config.fontSize, weight: .regular)
         }
 
-        // Install 16-color ANSI palette FIRST, then set native fg/bg so palette install never resets them
-        let palette: [SwiftTerm.Color] = [
-            hexColor(0x1D1F21), // black
-            hexColor(0xCC6666), // red
-            hexColor(0xB5BD68), // green
-            hexColor(0xF0C674), // yellow
-            hexColor(0x81A2BE), // blue
-            hexColor(0xB294BB), // magenta
-            hexColor(0x8ABEB7), // cyan
-            hexColor(0xC5C8C6), // white
-            hexColor(0x666666), // bright black
-            hexColor(0xD54E53), // bright red
-            hexColor(0xB9CA4A), // bright green
-            hexColor(0xE7C547), // bright yellow
-            hexColor(0x7AA6DA), // bright blue
-            hexColor(0xC397D8), // bright magenta
-            hexColor(0x70C0B1), // bright cyan
-            hexColor(0xEAEAEA), // bright white
-        ]
-        terminalView.installColors(palette)
-
-        let bg = NSColor.fromHex(config.backgroundHex)
-        let fg = NSColor.fromHex(config.foregroundHex)
         terminalView.translucentCellBackgrounds = true
-        terminalView.nativeBackgroundColor = bg.withAlphaComponent(0.999)
-        terminalView.nativeForegroundColor = fg
-        terminalView.caretColor = NSColor(srgbRed: 0.90, green: 0.90, blue: 0.90, alpha: 1.0)
-        terminalView.selectedTextBackgroundColor = NSColor(srgbRed: 0.0, green: 0.502, blue: 1.0, alpha: 0.35)
-        terminalView.updateColorScheme(.dark, notify: false)
+        applyColors(VmuxTheme.palette)
         terminalView.setCursorStyle(.steadyBlock)
+    }
+
+    func applyColors(_ palette: ThemePalette) {
+        terminalView.appearance = NSAppearance(named: palette.isDark ? .darkAqua : .aqua)
+        // The 16 ANSI colours go in first: installing them resets the foreground and background.
+        terminalView.installColors(palette.ansi.map(hexColor))
+        terminalView.nativeBackgroundColor = NSColor.fromHex(palette.canvas).withAlphaComponent(0.999)
+        terminalView.nativeForegroundColor = NSColor.fromHex(palette.foreground)
+        terminalView.caretColor = NSColor.fromHex(palette.foreground).withAlphaComponent(0.9)
+        terminalView.selectedTextBackgroundColor = NSColor.fromHex(palette.accent).withAlphaComponent(palette.isDark ? 0.35 : 0.22)
+        terminalView.updateColorScheme(palette.isDark ? .dark : .light, notify: true)
+        terminalView.needsDisplay = true
     }
 
     private func hexColor(_ hex: UInt32) -> SwiftTerm.Color {

@@ -447,7 +447,7 @@ struct SidebarView: View {
                     } label: {
                         Text("vmux")
                             .font(.system(size: 11, weight: .medium))
-                            .foregroundStyle(Color.white.opacity(0.78))
+                            .foregroundStyle(VmuxTheme.textPrimary)
                     }
                     .buttonStyle(.plain)
 
@@ -457,7 +457,7 @@ struct SidebarView: View {
                         } label: {
                             Image(systemName: "xmark")
                                 .font(.system(size: 8, weight: .bold))
-                                .foregroundStyle(Color.white.opacity(0.6))
+                                .foregroundStyle(VmuxTheme.textSecondary)
                         }
                         .buttonStyle(.plain)
                         .help("Hide badge")
@@ -581,12 +581,12 @@ private struct SidebarWorkspaceRow: View {
                 if let sshHost = workspace.sshHost, !sshHost.isEmpty {
                     Text((workspace.sshTransport ?? "ssh").uppercased())
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundStyle(isSelected ? .white : Color(hex: "#58A6FF"))
+                        .foregroundStyle(isSelected ? .white : VmuxTheme.link)
                         .padding(.horizontal, 4.5)
                         .padding(.vertical, 1)
                         .background(
                             RoundedRectangle(cornerRadius: 3.5)
-                                .fill(isSelected ? Color.white.opacity(0.18) : Color(hex: "#58A6FF").opacity(0.18))
+                                .fill(isSelected ? Color.white.opacity(0.18) : VmuxTheme.link.opacity(0.18))
                         )
                 }
 
@@ -637,7 +637,7 @@ private struct SidebarWorkspaceRow: View {
                         case .passing: return VmuxTheme.green
                         case .failing: return VmuxTheme.red
                         case .pending: return VmuxTheme.amber
-                        case .none: return Color(hex: "#58A6FF")
+                        case .none: return VmuxTheme.link
                         }
                     }()
                     Text("#\(pr.number)")
@@ -695,7 +695,7 @@ private struct SidebarWorkspaceRow: View {
             if let progress = workspace.progress {
                 GeometryReader { geo in
                     ZStack(alignment: .leading) {
-                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule().fill(isSelected ? Color.white.opacity(0.25) : VmuxTheme.ink.opacity(0.10))
                         Capsule()
                             .fill(isSelected ? Color.white.opacity(0.9) : VmuxTheme.activeWorkspaceBlue)
                             .frame(width: geo.size.width * min(max(progress, 0), 1))
@@ -918,7 +918,7 @@ private struct SidebarAppDockView: View {
                                     .frame(width: 28, height: 26)
                                     .background(
                                         RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                            .fill(isRunning ? Color.white.opacity(0.08) : Color.clear)
+                                            .fill(isRunning ? VmuxTheme.ink.opacity(0.08) : Color.clear)
                                     )
 
                                 Circle()

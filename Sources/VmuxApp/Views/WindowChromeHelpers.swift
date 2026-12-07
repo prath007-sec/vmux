@@ -40,8 +40,8 @@ struct WindowConfigurator: NSViewRepresentable {
             window.titlebarAppearsTransparent = true
             window.styleMask.insert(.fullSizeContentView)
             window.isMovableByWindowBackground = false
-            window.appearance = NSAppearance(named: .darkAqua)
-            window.backgroundColor = NSColor.fromHex("#141414")
+            window.appearance = NSAppearance(named: VmuxTheme.palette.isDark ? .darkAqua : .aqua)
+            window.backgroundColor = NSColor.fromHex(VmuxTheme.palette.canvas)
 
             let isFS = window.styleMask.contains(.fullScreen)
             onFullScreenChange(isFS)

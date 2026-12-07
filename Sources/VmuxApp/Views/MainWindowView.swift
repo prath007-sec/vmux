@@ -90,7 +90,7 @@ struct MainWindowView: View {
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color(hex: "#1E1E20")))
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(VmuxTheme.panelBg))
                         .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).stroke(VmuxTheme.activeWorkspaceBlue.opacity(0.45), lineWidth: 1))
                         .shadow(color: .black.opacity(0.45), radius: 12, y: 4)
                     }
@@ -112,7 +112,7 @@ struct MainWindowView: View {
         )
         .background(VmuxTheme.canvasBg)
         .ignoresSafeArea(.container, edges: .top)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(VmuxTheme.palette.isDark ? .dark : .light)
         .sheet(isPresented: store.windowBinding(\.showShortcutsSheet, in: windowID)) {
             ShortcutsReferenceSheet(store: store)
         }
@@ -146,7 +146,7 @@ struct MainWindowView: View {
 
                 Text(titleText)
                     .font(.system(size: 13, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.86))
+                    .foregroundStyle(VmuxTheme.textPrimary)
                     .lineLimit(1)
                     .allowsHitTesting(false)
 
@@ -259,7 +259,7 @@ private struct FloatingDraggedTabOverlay: View {
 
                 Text(drag.title)
                     .font(.system(size: 11.5, weight: .semibold))
-                    .foregroundStyle(.white)
+                    .foregroundStyle(VmuxTheme.textPrimary)
                     .lineLimit(1)
 
                 Spacer(minLength: 4)
@@ -278,7 +278,7 @@ private struct FloatingDraggedTabOverlay: View {
             }
             .padding(.horizontal, 9)
             .frame(height: 26)
-            .background(Color(hex: "#22252D"))
+            .background(VmuxTheme.tabActiveBg)
 
             Rectangle()
                 .fill(Color(hex: "#3CA0FF").opacity(0.35))
@@ -291,13 +291,13 @@ private struct FloatingDraggedTabOverlay: View {
                 .lineLimit(2)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(8)
-                .background(Color(hex: "#141414"))
+                .background(VmuxTheme.canvasBg)
         }
         .frame(width: 240)
         .clipShape(RoundedRectangle(cornerRadius: 9, style: .continuous))
         .background(
             RoundedRectangle(cornerRadius: 9, style: .continuous)
-                .fill(Color(hex: "#1A1C22").opacity(0.96))
+                .fill(VmuxTheme.panelBg.opacity(0.96))
         )
         .overlay(
             RoundedRectangle(cornerRadius: 9, style: .continuous)

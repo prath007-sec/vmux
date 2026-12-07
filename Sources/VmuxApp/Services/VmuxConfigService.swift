@@ -24,6 +24,8 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var terminalEngine: String?
     var defaultBrowserURL: String?
     var defaultSSHTransport: String?
+    /// Points added to the terminal font size (the base size comes from the Ghostty config).
+    var fontSizeOffset: Double?
     var commands: [VmuxProjectCommand]?
 }
 
@@ -40,10 +42,12 @@ struct BrowserBookmarkItem: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum VmuxThemePreset: String, CaseIterable, Codable, Sendable {
-    case matteDark = "cmux Matte Dark"
+    case matteDark = "Matte Dark"
     case midnightOLED = "Midnight OLED"
     case tokyoNight = "Tokyo Night"
     case catppuccinMocha = "Catppuccin Mocha"
+    case daylight = "Daylight"
+    case paper = "Paper"
 
     var canvasHex: String {
         switch self {
@@ -51,7 +55,19 @@ enum VmuxThemePreset: String, CaseIterable, Codable, Sendable {
         case .midnightOLED: return "#0A0A0C"
         case .tokyoNight: return "#1A1B26"
         case .catppuccinMocha: return "#1E1E2E"
+        case .daylight: return "#FFFFFF"
+        case .paper: return "#FBF7EF"
         }
+    }
+
+    var isLight: Bool { self == .daylight || self == .paper }
+
+    /// The preset a config file names; matching ignores case, and the name Matte Dark had
+    /// in earlier versions still works.
+    static func named(_ name: String) -> VmuxThemePreset? {
+        let wanted = name.trimmingCharacters(in: .whitespaces).lowercased()
+        if wanted == "cmux matte dark" { return .matteDark }
+        return allCases.first { $0.rawValue.lowercased() == wanted }
     }
 }
 
@@ -66,6 +82,30 @@ enum VmuxConfigService {
             return VmuxUserConfigFile()
         }
         return cfg
+    }
+
+    /// The config file's contents with `settings` written in. Keys the app does not know and
+    /// keys absent from `settings` are kept as they were; a nil value removes its key.
+    static func merged(existing: Data?, settings: [String: Any?]) -> Data {
+        var object = (existing.flatMap { try? JSONSerialization.jsonObject(with: $0) } as? [String: Any]) ?? [:]
+        for (key, value) in settings {
+            if let value { object[key] = value } else { object.removeValue(forKey: key) }
+        }
+        let data = try? JSONSerialization.data(withJSONObject: object, options: [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes])
+        return (data ?? Data("{}".utf8)) + Data("\n".utf8)
+    }
+
+    /// Writes settings into the global config file. Returns false, leaving the file alone,
+    /// when it exists but is not a JSON object, so a hand-edited file with a typo is not lost.
+    @discardableResult
+    static func saveGlobalSettings(_ settings: [String: Any?], to url: URL = globalConfigURL) -> Bool {
+        let existing = try? Data(contentsOf: url)
+        if let existing, !existing.isEmpty,
+           (try? JSONSerialization.jsonObject(with: existing)) as? [String: Any] == nil {
+            return false
+        }
+        try? FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (try? merged(existing: existing, settings: settings).write(to: url, options: .atomic)) != nil
     }
 
     static func loadProjectCommands(in cwd: String) -> [VmuxProjectCommand] {

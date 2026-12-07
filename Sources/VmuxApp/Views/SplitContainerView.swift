@@ -211,7 +211,7 @@ struct PaneGroupView: View {
                     .allowsHitTesting(false)
             } else if isMultiplePanes && isPaneFocused {
                 Rectangle()
-                    .stroke(Color.white.opacity(0.10), lineWidth: 1)
+                    .stroke(VmuxTheme.ink.opacity(0.10), lineWidth: 1)
                     .allowsHitTesting(false)
             }
         }
