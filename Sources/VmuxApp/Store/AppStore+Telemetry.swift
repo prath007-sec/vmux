@@ -205,6 +205,15 @@ extension AppStore {
                       "session_id": event.sessionID ?? ""]
         )
 
+        // A checkpoint before each turn (so the turn can be undone) and after it.
+        if autoCheckpoints {
+            if event.kind == .userPromptSubmit {
+                saveCheckpoint(at: surf.cwd, label: "before a prompt", automatic: true)
+            } else if event.kind == .stop, previous == .working {
+                saveCheckpoint(at: surf.cwd, label: "after a turn", automatic: true)
+            }
+        }
+
         let title: String?
         switch event.kind {
         case .notification: title = "Agent needs input"

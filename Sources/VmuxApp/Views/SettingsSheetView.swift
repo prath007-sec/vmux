@@ -106,6 +106,12 @@ struct SettingsSheetView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.divider, lineWidth: 1))
                             }
 
+                            Toggle("Save a Checkpoint of the Project Around Each Agent Turn", isOn: $store.autoCheckpoints)
+                                .font(.system(size: 12))
+                                .foregroundStyle(VmuxTheme.textPrimary)
+                                .toggleStyle(.switch)
+                                .help("Lets you roll the files back from Checkpoints… in the command palette. Kept inside the repository, out of your branches and stashes.")
+
                             HStack {
                                 Text("Run on Each Notification")
                                     .font(.system(size: 12))

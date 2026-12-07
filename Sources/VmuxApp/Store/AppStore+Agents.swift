@@ -269,6 +269,70 @@ extension AppStore {
         recordEvent("workspace.setup", detail: line, workspaceID: workspace.id)
         return line
     }
+
+    // MARK: - Checkpoints
+
+    /// Saves the files of the repository at `path`, off the main thread.
+    /// An automatic save skips a repository rooted at the home folder: that is somebody's
+    /// dotfiles, far too big to copy on every prompt.
+    func saveCheckpoint(at path: String, label: String, automatic: Bool = false, then done: (@MainActor (CheckpointService.Result) -> Void)? = nil) {
+        guard !path.isEmpty else { return }
+        let home = NSHomeDirectory()
+        Task.detached(priority: .utility) { [weak self] in
+            if automatic, CheckpointService.repositoryRoot(for: path) == home { return }
+            let result = CheckpointService.create(in: path, label: label)
+            await MainActor.run { [weak self] in
+                if let checkpoint = result.checkpoint {
+                    self?.recordEvent("checkpoint.saved", detail: "\(label) (\(checkpoint.commit.prefix(7)))")
+                }
+                done?(result)
+            }
+        }
+    }
+
+    /// Opens the list of checkpoints for the focused pane's repository.
+    func openCheckpoints() {
+        checkpoints = []
+        checkpointsRoot = nil
+        openCommandPalette(mode: .checkpoints)
+        let path = focusedSurface?.cwd ?? NSHomeDirectory()
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let root = CheckpointService.repositoryRoot(for: path)
+            let found = root.map(CheckpointService.list(in:)) ?? []
+            await MainActor.run { [weak self] in
+                self?.checkpointsRoot = root
+                self?.checkpoints = found
+            }
+        }
+    }
+
+    /// Asks before putting the files back, naming how many will change.
+    func confirmAndRestoreCheckpoint(_ checkpoint: Checkpoint) {
+        guard let root = checkpointsRoot else { return }
+        let changed = CheckpointService.changedFiles(since: checkpoint, in: root)
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Restore files to \(AgentOverview.age(since: checkpoint.date)) ago?"
+        alert.informativeText = changed.isEmpty
+            ? "Nothing has changed since this checkpoint."
+            : "\(changed.count) file\(changed.count == 1 ? "" : "s") in \((root as NSString).lastPathComponent) will go back to how \(changed.count == 1 ? "it was" : "they were") (\(checkpoint.label)). Files created since then are removed. The current state is saved first, so you can undo this from the same list.\n\n"
+                + changed.prefix(12).joined(separator: "\n") + (changed.count > 12 ? "\n…" : "")
+        alert.addButton(withTitle: "Restore")
+        alert.addButton(withTitle: "Cancel")
+        guard !changed.isEmpty, alert.runModal() == .alertFirstButtonReturn else { return }
+        restoreCheckpoint(checkpoint.id, at: root)
+    }
+
+    func restoreCheckpoint(_ id: String, at path: String, then done: (@MainActor (CheckpointService.Result) -> Void)? = nil) {
+        Task.detached(priority: .userInitiated) { [weak self] in
+            let result = CheckpointService.restore(id, in: path)
+            await MainActor.run { [weak self] in
+                self?.recordEvent("checkpoint.restored", detail: result.checkpoint.map { "\($0.label) (\($0.commit.prefix(7)))" } ?? result.message)
+                self?.refreshDiffInspector()
+                done?(result)
+            }
+        }
+    }
 }
 
 struct PaneSearchResult: Equatable {

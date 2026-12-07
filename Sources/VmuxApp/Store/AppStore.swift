@@ -10,6 +10,8 @@ enum CommandPaletteMode: Sendable {
     case workspacesOnly
     /// Searches the recent output of every terminal.
     case searchPanes
+    /// Lists the saved checkpoints of the focused pane's repository.
+    case checkpoints
 }
 
 struct PaletteItem: Identifiable {
@@ -96,6 +98,9 @@ final class AppStore {
 
     var collapsedGroups: Set<String> = []
     var groupingWorkspaceID: UUID? = nil
+    /// Checkpoints of the focused pane's repository, newest first; filled when the list opens.
+    var checkpoints: [Checkpoint] = []
+    var checkpointsRoot: String? = nil
     /// Notes left on diff lines, waiting to be sent to an agent.
     var reviewComments: [ReviewComment] = []
     /// The diff line (by index in the shown diff) a comment is being written for.
@@ -110,6 +115,7 @@ final class AppStore {
     var showSettingsSheet: Bool = false
     var themePreset: VmuxThemePreset = .matteDark
     var socketAccessMode: String = "sameUser"
+    var autoCheckpoints: Bool = true
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
@@ -1589,6 +1595,7 @@ final class AppStore {
         if let offset = cfg.fontSizeOffset {
             fontSizeOffset = min(max(CGFloat(offset), -4), 14)
         }
+        autoCheckpoints = cfg.autoCheckpoints ?? true
         socketAccessMode = cfg.socketAccess ?? VmuxSocketServer.AccessMode.sameUser.rawValue
         if let cmd = cfg.agentCommand, !cmd.isEmpty {
             agentCommand = cmd
@@ -1662,6 +1669,7 @@ final class AppStore {
             "defaultBrowserURL": defaultBrowserURL,
             "defaultSSHTransport": defaultSSHTransport,
             "fontSizeOffset": fontSizeOffset == 0 ? nil : Double(fontSizeOffset),
+            "autoCheckpoints": autoCheckpoints ? nil : false,
             "shortcuts": shortcutOverrides.isEmpty ? nil : shortcutOverrides
         ]
     }
@@ -2188,6 +2196,20 @@ final class AppStore {
     }
 
     func paletteItems() -> [PaletteItem] {
+        if commandPaletteMode == .checkpoints {
+            let q = commandPaletteQuery.trimmingCharacters(in: .whitespaces).lowercased()
+            let formatter = DateFormatter()
+            formatter.dateFormat = "MMM d, HH:mm:ss"
+            return checkpoints.filter { q.isEmpty || $0.label.lowercased().contains(q) }.map { checkpoint in
+                PaletteItem(
+                    id: "cp-\(checkpoint.id)",
+                    title: "\(AgentOverview.age(since: checkpoint.date)) ago — \(checkpoint.label)",
+                    subtitle: "\(formatter.string(from: checkpoint.date)) · restore the project's files to this point",
+                    shortcut: nil, icon: "clock.arrow.circlepath",
+                    action: { [weak self] in self?.confirmAndRestoreCheckpoint(checkpoint) }
+                )
+            }
+        }
         if commandPaletteMode == .searchPanes {
             return searchAllPanes(commandPaletteQuery).enumerated().map { index, hit in
                 PaletteItem(
@@ -2261,6 +2283,8 @@ final class AppStore {
                 PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
                 PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
+                PaletteItem(id: "checkpoints", title: "Checkpoints…", subtitle: "Roll the project's files back to before an agent's turn", shortcut: nil, icon: "clock.arrow.circlepath", action: { [weak self] in self?.openCheckpoints() }),
+                PaletteItem(id: "checkpoint-now", title: "Save Checkpoint Now", subtitle: "Save a copy of the project's files as they are", shortcut: nil, icon: "camera", action: { [weak self] in self?.saveCheckpoint(at: self?.focusedSurface?.cwd ?? "", label: "saved by hand") }),
                 PaletteItem(id: "run-setup", title: "Run Project Setup", subtitle: "Run the setup and run commands from this project's vmux.json in a new tab", shortcut: nil, icon: "shippingbox", action: { [weak self] in if let ws = self?.selectedWorkspace { self?.runWorkspaceSetup(in: ws) } }),
                 PaletteItem(id: "send-review", title: "Send Review Comments to Agent", subtitle: "Send the comments left on diff lines as one message", shortcut: nil, icon: "text.bubble", action: { [weak self] in self?.sendReviewComments() }),
                 PaletteItem(id: "send-ci", title: "Send Failing CI to Agent", subtitle: "Ask this workspace's agent to fix its failing pull request checks", shortcut: nil, icon: "xmark.seal", action: { [weak self] in if let ws = self?.selectedWorkspace { self?.sendCIFailureToAgent(in: ws) } }),

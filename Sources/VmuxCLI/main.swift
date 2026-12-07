@@ -252,6 +252,14 @@ struct VmuxCLI {
         case "theme":
             command = "theme"
             if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
+        case "checkpoint", "checkpoints":
+            command = "checkpoint"
+            params["action"] = positionals.first ?? "list"
+            if params["id"] == nil, positionals.count >= 2 { params["id"] = positionals[1] }
+            // With nothing else to go on, the checkpoints of the folder the command runs in.
+            if params["cwd"] == nil, params["workspace"] == nil {
+                params["cwd"] = FileManager.default.currentDirectoryPath
+            }
         case "setup":
             command = "setup"
         case "inspector":
@@ -585,6 +593,9 @@ struct VmuxCLI {
           vmux browser back | forward | reload | url | eval <javascript>
           vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
           vmux agents
+          vmux checkpoint [list|create|changed <id>|restore <id>]
+                                            Copies of the project's files, saved around each agent turn;
+                                            restore puts them back (the current state is saved first)
           vmux setup                        Run the project's setup and run commands (vmux.json) in a new tab
           vmux inspector <changes|files|notes|agents|hide>   Show a tab of the right sidebar
           vmux review add --file <path> [--line N] --comment <text>
