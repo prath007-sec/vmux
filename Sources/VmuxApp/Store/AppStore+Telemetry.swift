@@ -154,6 +154,13 @@ extension AppStore {
         if report.event == .prompt {
             surf.lastExitCode = report.exitCode
         }
+        VmuxEventBus.shared.publish(
+            report.event == .prompt ? "surface.prompt" : "surface.command",
+            workspaceID: findWorkspaceID(forSurfaceID: surf.id), surfaceID: surf.id,
+            payload: report.event == .prompt
+                ? ["cwd": surf.cwd, "exit": report.exitCode.map(String.init) ?? ""]
+                : ["cwd": surf.cwd]
+        )
         let surfID = report.surfaceID
         let finishedCommand = report.event == .prompt
         let cwd = surf.cwd
@@ -190,6 +197,13 @@ extension AppStore {
                 surf.lastAgentSessionID = session
             }
         }
+
+        VmuxEventBus.shared.publish(
+            "agent.hook.\(event.kind.rawValue)",
+            workspaceID: findWorkspaceID(forSurfaceID: surf.id), surfaceID: surf.id,
+            payload: ["provider": event.provider, "state": surf.agentState?.rawValue ?? "none",
+                      "session_id": event.sessionID ?? ""]
+        )
 
         let title: String?
         switch event.kind {

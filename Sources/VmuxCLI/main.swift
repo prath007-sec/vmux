@@ -207,7 +207,27 @@ struct VmuxCLI {
                 params["body"] = positionals.dropFirst().joined(separator: " ")
             }
         case "events":
+            if flags["follow"] != nil || rest.contains("--follow") || rest.contains("-f") {
+                followEvents(names: flags["names"], afterSeq: flags["after-seq"] ?? flags["after_seq"])
+            }
             command = "list_events"
+        case "capabilities":
+            command = "capabilities"
+        case "set-status":
+            command = "set_status"
+            if positionals.count >= 1 { params["key"] = positionals[0] }
+            if positionals.count >= 2 { params["value"] = positionals.dropFirst().joined(separator: " ") }
+        case "clear-status":
+            command = "clear_status"
+            if let key = positionals.first { params["key"] = key }
+        case "set-progress":
+            command = "set_progress"
+            if let value = positionals.first { params["value"] = value }
+        case "clear-progress":
+            command = "clear_progress"
+        case "log":
+            command = "log"
+            if !positionals.isEmpty { params["message"] = positionals.joined(separator: " ") }
         case "fork":
             command = "fork_workspace"
         case "hooks":
@@ -265,8 +285,8 @@ struct VmuxCLI {
                     let v = String(key[key.index(after: eq)...])
                     flags[k] = v
                     flags[k.replacingOccurrences(of: "-", with: "_")] = v
-                } else if key == "json" {
-                    flags["json"] = "true"
+                } else if key == "json" || key == "follow" {
+                    flags[key] = "true"
                 } else if i + 1 < args.count && !args[i + 1].hasPrefix("--") {
                     flags[key] = args[i + 1]
                     flags[key.replacingOccurrences(of: "-", with: "_")] = args[i + 1]
@@ -281,6 +301,35 @@ struct VmuxCLI {
             i += 1
         }
         return (flags, positionals)
+    }
+
+    /// Prints events as they happen, one JSON object per line, until interrupted or the
+    /// app goes away.
+    private static func followEvents(names: String?, afterSeq: String?) -> Never {
+        var params: [String: String] = [:]
+        if let names, names != "true" { params["names"] = names }
+        if let afterSeq { params["after_seq"] = afterSeq }
+        guard let fd = try? openConnection(socketPath: VmuxDefaults.clientSocketPath),
+              var payload = try? JSONEncoder().encode(VmuxRequest(command: "subscribe", params: params)) else {
+            fputs("vmux error: could not connect. Is Vmux running? (Socket: \(VmuxDefaults.clientSocketPath))\n", stderr)
+            exit(1)
+        }
+        payload.append(UInt8(ascii: "\n"))
+        _ = payload.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n > 0 {
+                fwrite(chunk, 1, n, stdout)
+                fflush(stdout)
+            } else if n < 0, errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        exit(0)
     }
 
     /// Relays one agent hook to the app. It must never disturb the agent: it prints nothing
@@ -321,12 +370,11 @@ struct VmuxCLI {
         exit(126)
     }
 
-    private static func sendRequest(_ request: VmuxRequest, socketPath: String, timeout: TimeInterval? = nil) throws -> VmuxResponse {
+    private static func openConnection(socketPath: String, timeout: TimeInterval? = nil) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { close(fd) }
 
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
@@ -355,8 +403,16 @@ struct VmuxCLI {
             }
         }
         guard connectRes == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED)
+            let err = errno
+            close(fd)
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .ECONNREFUSED)
         }
+        return fd
+    }
+
+    private static func sendRequest(_ request: VmuxRequest, socketPath: String, timeout: TimeInterval? = nil) throws -> VmuxResponse {
+        let fd = try openConnection(socketPath: socketPath, timeout: timeout)
+        defer { close(fd) }
 
         var payload = try JSONEncoder().encode(request)
         payload.append(UInt8(ascii: "\n"))
@@ -427,6 +483,11 @@ struct VmuxCLI {
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events
+          vmux events --follow [--names agent,surface] [--after-seq N]
+          vmux capabilities
+          vmux set-status <key> <value> | clear-status [key]
+          vmux set-progress <0..1> [--label text] | clear-progress
+          vmux log <message> [--level info|warn|error]
           vmux fork [--worktree] [--name <name>]
           vmux hooks setup
           vmux agent-teams [<agent-cmd...>]

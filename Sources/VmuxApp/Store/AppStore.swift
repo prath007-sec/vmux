@@ -1528,6 +1528,9 @@ final class AppStore {
         if let cmd = cfg.notificationCommand {
             notificationCommand = cmd
         }
+        if let raw = cfg.socketAccess, let mode = VmuxSocketServer.AccessMode(rawValue: raw) {
+            VmuxSocketServer.accessMode = mode
+        }
         if let url = cfg.defaultBrowserURL, !url.isEmpty {
             defaultBrowserURL = url
         }
@@ -1624,6 +1627,7 @@ final class AppStore {
         if eventLog.count > 200 {
             eventLog.removeLast(eventLog.count - 200)
         }
+        VmuxEventBus.shared.publish(kind, workspaceID: workspaceID, payload: ["detail": detail])
     }
 
     func spawnSubagentFromUI() {
@@ -2163,6 +2167,11 @@ final class AppStore {
         if notifications.count > 100 {
             notifications.removeLast(notifications.count - 100)
         }
+        // Lengths only: notification text can hold anything an agent or program printed.
+        VmuxEventBus.shared.publish("notification.created", workspaceID: workspaceID, surfaceID: surfaceID, payload: [
+            "source": source, "unread": effects.markUnread ? "true" : "false",
+            "title_length": "\(title.count)", "body_length": "\(body.count)"
+        ])
 
         if effects.requestAttention {
             NSApp.requestUserAttention(.informationalRequest)
@@ -2273,6 +2282,13 @@ final class AppStore {
         var parts: [String] = []
         if let label = agentStatusLabel(for: workspace) {
             parts.append(label)
+        }
+        if let progress = workspace.progress {
+            let percent = "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
+            parts.append(workspace.progressLabel.map { "\($0) \(percent)" } ?? percent)
+        }
+        for key in workspace.statusEntries.keys.sorted() {
+            if let value = workspace.statusEntries[key], !value.isEmpty { parts.append(value) }
         }
         parts.append(primary.shortCWD)
         if let branch = primary.gitBranch {
@@ -2708,7 +2724,7 @@ final class AppStore {
     // MARK: - Socket Server & Notifications
 
     func startSocketServer() {
-        let server = VmuxSocketServer(socketPath: VmuxDefaults.socketPath) { [weak self] request in
+        let server = VmuxSocketServer(socketPath: VmuxDefaults.socketPath, eventBus: .shared) { [weak self] request in
             guard let self else {
                 return .failure(id: request.id, error: "App store deallocated")
             }

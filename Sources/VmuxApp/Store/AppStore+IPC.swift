@@ -60,6 +60,71 @@ extension AppStore {
             }
             return .success(id: request.id)
 
+        case "capabilities":
+            return .success(id: request.id, data: .object([
+                "protocols": .array([.int(1), .int(2)]),
+                "events": .object(["protocol": .string("vmux-events"), "version": .int(1),
+                                   "boot_id": .string(VmuxEventBus.shared.bootID),
+                                   "latest_seq": .int(Int(VmuxEventBus.shared.latestSeq))]),
+                "access": .string(VmuxSocketServer.accessMode.rawValue),
+                "persistent_connections": .bool(true)
+            ]))
+
+        case "set_status":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let key = request.params["key"], !key.isEmpty else {
+                return .failure(id: request.id, error: "Missing key")
+            }
+            ws.statusEntries[key] = String((request.params["value"] ?? "").prefix(80))
+            VmuxEventBus.shared.publish("sidebar.status.updated", workspaceID: ws.id, payload: ["key": key])
+            return .success(id: request.id)
+
+        case "clear_status":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            if let key = request.params["key"], !key.isEmpty {
+                ws.statusEntries.removeValue(forKey: key)
+            } else {
+                ws.statusEntries.removeAll()
+            }
+            VmuxEventBus.shared.publish("sidebar.status.cleared", workspaceID: ws.id)
+            return .success(id: request.id)
+
+        case "set_progress":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let raw = request.params["value"], let value = Double(raw), value.isFinite else {
+                return .failure(id: request.id, error: "Missing or invalid value (expected 0 to 1)")
+            }
+            ws.progress = min(max(value, 0), 1)
+            ws.progressLabel = request.params["label"].flatMap { $0.isEmpty ? nil : String($0.prefix(40)) }
+            VmuxEventBus.shared.publish("sidebar.progress.updated", workspaceID: ws.id, payload: ["value": "\(ws.progress ?? 0)"])
+            return .success(id: request.id)
+
+        case "clear_progress":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            ws.progress = nil
+            ws.progressLabel = nil
+            VmuxEventBus.shared.publish("sidebar.progress.cleared", workspaceID: ws.id)
+            return .success(id: request.id)
+
+        case "log":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let message = request.params["message"], !message.isEmpty else {
+                return .failure(id: request.id, error: "Missing message")
+            }
+            let level = request.params["level"] ?? "info"
+            recordEvent("log.\(level)", detail: String(message.prefix(500)), workspaceID: ws.id)
+            return .success(id: request.id)
+
         case "ping":
             return .success(id: request.id, data: .object([
                 "pong": .bool(true),
@@ -971,7 +1036,7 @@ extension AppStore {
             return .success(id: request.id)
 
         default:
-            return .failure(id: request.id, error: "Unknown command: \(request.command)")
+            return .failure(id: request.id, error: "Unknown command: \(request.command)", code: "unknown_method")
         }
     }
 

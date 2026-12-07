@@ -109,6 +109,14 @@ enum TestSocket {
         try dead.start()
         // Simulate a crash: the listener goes away but the file stays.
         dead.abandonForTesting()
+        // The listening socket is closed asynchronously; wait until nothing answers.
+        let gone = Date().addingTimeInterval(2)
+        while Date() < gone {
+            let probe = TestSocket.connect(path)
+            if probe < 0 { break }
+            close(probe)
+            usleep(5_000)
+        }
         let server = TestSocket.makeServer(path)
         try server.start()
         defer { server.stop(); TestSocket.cleanUp(path) }
@@ -198,10 +206,16 @@ enum TestSocket {
                     _ = path.withCString { strlcpy(dest, $0, 104) }
                 }
             }
-            let rc = withUnsafePointer(to: &addr) {
-                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+            // A burst this tight can briefly fill the listen queue; a refused connect is retried.
+            var rc: Int32 = -1
+            for _ in 0..<200 {
+                rc = withUnsafePointer(to: &addr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+                }
+                if rc == 0 || errno != ECONNREFUSED { break }
+                usleep(2_000)
             }
-            #expect(rc == 0)
+            #expect(rc == 0, "connect failed with errno \(errno)")
             _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
             close(fd)
         }

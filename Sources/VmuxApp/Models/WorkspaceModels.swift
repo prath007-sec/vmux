@@ -197,6 +197,11 @@ final class WorkspaceModel: Identifiable {
     var sshHost: String? = nil
     var sshTransport: String? = nil
     var forwardedPorts: [Int] = []
+    /// Short labelled values set by scripts and agents (`vmux set-status`), shown in the sidebar.
+    var statusEntries: [String: String] = [:]
+    /// 0...1 while a script reports progress (`vmux set-progress`), otherwise nil.
+    var progress: Double? = nil
+    var progressLabel: String? = nil
     var root: SplitNode
     var focusedPaneID: UUID
     var zoomedPaneID: UUID?
