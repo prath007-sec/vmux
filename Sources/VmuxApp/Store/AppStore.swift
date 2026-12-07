@@ -96,6 +96,11 @@ final class AppStore {
 
     var collapsedGroups: Set<String> = []
     var groupingWorkspaceID: UUID? = nil
+    /// Notes left on diff lines, waiting to be sent to an agent.
+    var reviewComments: [ReviewComment] = []
+    /// The diff line (by index in the shown diff) a comment is being written for.
+    var reviewDraftLine: Int? = nil
+    var reviewDraftText: String = ""
     /// The sidebar row a dragged workspace is hovering over.
     var workspaceDropTargetID: UUID? = nil
     var socketIsUp: Bool = false
@@ -2255,6 +2260,8 @@ final class AppStore {
                 PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
                 PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
+                PaletteItem(id: "send-review", title: "Send Review Comments to Agent", subtitle: "Send the comments left on diff lines as one message", shortcut: nil, icon: "text.bubble", action: { [weak self] in self?.sendReviewComments() }),
+                PaletteItem(id: "send-ci", title: "Send Failing CI to Agent", subtitle: "Ask this workspace's agent to fix its failing pull request checks", shortcut: nil, icon: "xmark.seal", action: { [weak self] in if let ws = self?.selectedWorkspace { self?.sendCIFailureToAgent(in: ws) } }),
                 PaletteItem(id: "search-panes", title: "Search All Panes…", subtitle: "Find text in the output of every terminal, in any window", shortcut: "⇧⌘F", icon: "text.magnifyingglass", action: { [weak self] in self?.openCommandPalette(mode: .searchPanes) }),
                 PaletteItem(id: "find-buffer", title: "Find in Terminal / Browser", subtitle: "Search text in the focused pane", shortcut: "⌘F", icon: "magnifyingglass", action: { [weak self] in self?.openFindBar() }),
                 PaletteItem(id: "clear-notifs", title: "Mark All Notifications Read", subtitle: "Clear all rings and badges", shortcut: nil, icon: "bell.slash", action: { [weak self] in self?.clearAllNotifications() }),

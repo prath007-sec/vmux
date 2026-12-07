@@ -16,6 +16,8 @@ struct WorkspacePRInfo: Codable, Equatable, Sendable {
     let state: String
     let url: String
     let ciStatus: PRCIStatus
+    /// Names of the checks that failed; nil in state saved by older versions.
+    var failingChecks: [String]? = nil
 }
 
 struct WorkspaceTodoItem: Codable, Identifiable, Equatable, Sendable {

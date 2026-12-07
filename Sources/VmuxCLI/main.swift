@@ -252,6 +252,12 @@ struct VmuxCLI {
         case "theme":
             command = "theme"
             if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
+        case "inspector":
+            command = "inspector"
+            if params["tab"] == nil, let tab = positionals.first { params["tab"] = tab }
+        case "review":
+            command = "review"
+            params["action"] = positionals.first ?? "list"
         case "search":
             command = "search_panes"
             if params["query"] == nil, !positionals.isEmpty { params["query"] = positionals.joined(separator: " ") }
@@ -577,6 +583,10 @@ struct VmuxCLI {
           vmux browser back | forward | reload | url | eval <javascript>
           vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
           vmux agents
+          vmux inspector <changes|files|notes|agents|hide>   Show a tab of the right sidebar
+          vmux review add --file <path> [--line N] --comment <text>
+          vmux review [list|send|clear|ci]  Comments on a diff, sent to the agent as one message;
+                                            ci asks the agent to fix failing pull request checks
           vmux search <text> [--jump]       Find text in every terminal's recent output
           vmux theme [name]                 Show or switch the theme (e.g. vmux theme Daylight)
           vmux agent-status                 Every agent in every window, waiting ones first
