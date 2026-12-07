@@ -252,6 +252,10 @@ struct VmuxCLI {
         case "theme":
             command = "theme"
             if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
+        case "search":
+            command = "search_panes"
+            if params["query"] == nil, !positionals.isEmpty { params["query"] = positionals.joined(separator: " ") }
+            if flags["jump"] != nil { params["jump"] = "true" }
         case "agent-status":
             command = "agent_overview"
         case "next-agent":
@@ -573,6 +577,7 @@ struct VmuxCLI {
           vmux browser back | forward | reload | url | eval <javascript>
           vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
           vmux agents
+          vmux search <text> [--jump]       Find text in every terminal's recent output
           vmux theme [name]                 Show or switch the theme (e.g. vmux theme Daylight)
           vmux agent-status                 Every agent in every window, waiting ones first
           vmux next-agent                   Jump to the next agent waiting for input

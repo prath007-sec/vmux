@@ -35,6 +35,10 @@ final class OutputRingBuffer: @unchecked Sendable {
                 }
             case "\r":
                 pendingCR = true
+            case "\u{8}":
+                // Backspace: the shell is redrawing what was typed, so drop the character
+                // it is about to write again.
+                if !pendingLine.isEmpty { pendingLine.unicodeScalars.removeLast() }
             default:
                 if pendingCR {
                     pendingCR = false

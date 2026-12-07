@@ -353,6 +353,11 @@ struct VmuxApp: App {
                 }
                 .keyboardShortcut(store.keyboardShortcut("find-in-terminal-browser"))
 
+                Button("Search All Panes…") {
+                    store.openCommandPalette(mode: .searchPanes)
+                }
+                .keyboardShortcut(store.keyboardShortcut("search-all-panes"))
+
                 Button("Find Next") {
                     if store.showFindBar {
                         store.runFindSearch(forward: true)

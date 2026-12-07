@@ -51,6 +51,7 @@ enum ShortcutCatalog {
         ("equalize-splits", "Equalize Splits", "ctrl+cmd+="),
         ("flash-focused-panel", "Flash Focused Panel", "shift+cmd+h"),
         ("find-in-terminal-browser", "Find in Terminal / Browser", "cmd+f"),
+        ("search-all-panes", "Search All Panes…", "shift+cmd+f"),
         ("find-next", "Find Next", "cmd+g"),
         ("find-previous", "Find Previous", "opt+cmd+g"),
         ("clear-scrollback", "Clear Scrollback", "cmd+k"),
