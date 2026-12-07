@@ -172,6 +172,8 @@ final class AppStore {
 
     @ObservationIgnored
     var lastPersistenceSaveDate: Date = .distantPast
+    @ObservationIgnored let stateWriter = StateFileWriter()
+    @ObservationIgnored let scrollbackStore = ScrollbackStore(directory: VmuxPaths.scrollbackDirectory)
 
     @ObservationIgnored
     var socketServer: VmuxSocketServer?

@@ -72,14 +72,28 @@ extension AppStore {
 
     func savePersistedState() {
         // One builder for every save path, so fields cannot drift between them.
-        let persistedWorkspaces: [PersistedWorkspace] = workspaces.compactMap { makePersistedWorkspaceSnapshot($0) }
+        var scrollbacks: [UUID: String] = [:]
+        let persistedWorkspaces: [PersistedWorkspace] = workspaces
+            .compactMap { makePersistedWorkspaceSnapshot($0) }
+            .map { $0.strippingScrollback { scrollbacks[$0] = $1 } }
+
+        // Output text of closed items is not kept across restarts; their layout and
+        // directories are.
+        let closed: [ClosedItemEntry] = closedHistory.suffix(20).map { entry in
+            switch entry {
+            case .surface(let surface, let workspaceID, let paneID):
+                return .surface(surface.withoutScrollback, workspaceID: workspaceID, paneID: paneID)
+            case .workspace(let workspace):
+                return .workspace(workspace.strippingScrollback())
+            }
+        }
 
         let state = PersistedAppState(
             sidebarWidth: sidebarWidth,
             showSidebar: showSidebar,
             showRightSidebar: showRightSidebar,
             rightSidebarWidth: rightSidebarWidth,
-            collapsedGroups: Array(collapsedGroups),
+            collapsedGroups: Array(collapsedGroups).sorted(),
             agentCommand: agentCommand,
             pinnedFolders: pinnedFolders,
             dockApps: dockApps,
@@ -88,40 +102,19 @@ extension AppStore {
             dailyTokensTotal: dailyTokensTotal,
             tokenResetCutoffTimestamp: tokenResetCutoff?.timeIntervalSince1970,
             selectedWorkspaceID: selectedWorkspaceID,
-            workspaces: persistedWorkspaces
+            workspaces: persistedWorkspaces,
+            closedHistory: closed.isEmpty ? nil : closed
         )
 
-        let url = Self.stateFileURL
-        let dir = url.deletingLastPathComponent()
-        let tmpURL = dir.appendingPathComponent("state.json.tmp")
-        let bakURL = dir.appendingPathComponent("state.json.bak")
-        let fm = FileManager.default
-        do {
-            try fm.createDirectory(at: dir, withIntermediateDirectories: true)
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = [.prettyPrinted]
-            let data = try encoder.encode(state)
-            try data.write(to: tmpURL, options: [])
-
-            let fd = Darwin.open(tmpURL.path, O_RDONLY)
-            if fd >= 0 {
-                _ = Darwin.fsync(fd)
-                Darwin.close(fd)
-            }
-
-            if fm.fileExists(atPath: url.path) {
-                try? fm.removeItem(at: bakURL)
-                try? fm.copyItem(at: url, to: bakURL)
-            }
-
-            if Darwin.rename(tmpURL.path, url.path) != 0 {
-                try data.write(to: url, options: .atomic)
-                try? fm.removeItem(at: tmpURL)
-            }
-            lastPersistenceSaveDate = Date()
-        } catch {
-            try? fm.removeItem(at: tmpURL)
+        // Sorted keys make the output identical when nothing changed, so the file is only
+        // rewritten when there is something new to keep.
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        if let data = try? encoder.encode(state) {
+            _ = try? stateWriter.write(data, to: Self.stateFileURL)
         }
+        scrollbackStore.save(scrollbacks)
+        lastPersistenceSaveDate = Date()
     }
 
     func loadPersistedState() -> Bool {
@@ -186,7 +179,12 @@ extension AppStore {
                         customTitle: ps.customTitle,
                         cwd: ps.cwd,
                         urlString: ps.urlString,
-                        customCommand: ps.autoResumeCommand ?? ((autoResumeAgents && ps.lastAgentProvider != nil) ? ps.lastAgentProvider : nil)
+                        customCommand: ps.autoResumeCommand ?? AgentResume.command(
+                            provider: ps.lastAgentProvider,
+                            sessionID: ps.lastAgentSessionID,
+                            wasActive: ps.agentActiveAtSave,
+                            autoResume: autoResumeAgents
+                        )
                     )
                     surf.lastAgentProvider = ps.lastAgentProvider
                     surf.lastAgentSessionID = ps.lastAgentSessionID
@@ -200,7 +198,8 @@ extension AppStore {
                             for: surface,
                             paneID: pp.id,
                             workspaceID: pws.id,
-                            restoredScrollback: ps.scrollbackSnapshot
+                            // Older state files carried the text inline.
+                            restoredScrollback: ps.scrollbackSnapshot ?? scrollbackStore.load(ps.id)
                         )
                     case .browser:
                         createBrowserController(for: surface, paneID: pp.id, workspaceID: pws.id)
@@ -233,6 +232,7 @@ extension AppStore {
         }
 
         guard !workspaces.isEmpty else { return false }
+        closedHistory = state.closedHistory ?? []
 
         if let savedSel = state.selectedWorkspaceID,
            workspaces.contains(where: { $0.id == savedSel }) {

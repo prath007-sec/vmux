@@ -28,6 +28,10 @@ enum VmuxPaths {
         return URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/vmux/vmux.json")
     }
 
+    static var scrollbackDirectory: URL {
+        (profileDirectory ?? applicationSupport).appendingPathComponent("scrollback", isDirectory: true)
+    }
+
     static var zshIntegrationDirectory: URL {
         (profileDirectory ?? applicationSupport).appendingPathComponent("shell-integration/zsh", isDirectory: true)
     }
