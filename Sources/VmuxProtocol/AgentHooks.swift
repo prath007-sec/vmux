@@ -42,8 +42,19 @@ public struct AgentHookEvent: Equatable, Sendable {
     /// Only ever a well-formed UUID: it is later typed into a shell to resume the session.
     public let sessionID: String?
     public let message: String?
+    /// What kind of Notification this is, when the agent says (`permission_prompt`, `idle_prompt`…).
+    public let notificationType: String?
 
-    public init(surfaceID: UUID, kind: Kind, provider: String = "claude", sessionID: String? = nil, message: String? = nil) {
+    /// A Notification that only says the agent is sitting at its prompt. Claude sends one
+    /// after a minute of quiet; nothing is being asked, so it must not count as needing input.
+    public var isIdlePrompt: Bool {
+        guard kind == .notification else { return false }
+        if let type = notificationType { return type == "idle_prompt" }
+        return (message ?? "").lowercased().contains("waiting for your input")
+    }
+
+    public init(surfaceID: UUID, kind: Kind, provider: String = "claude", sessionID: String? = nil, message: String? = nil, notificationType: String? = nil) {
+        self.notificationType = notificationType.flatMap { $0.isEmpty ? nil : $0 }
         self.surfaceID = surfaceID
         self.kind = kind
         self.provider = provider
@@ -58,7 +69,8 @@ public struct AgentHookEvent: Equatable, Sendable {
         }
         let message = params["message"].flatMap { $0.isEmpty ? nil : String($0.prefix(300)) }
         let provider = params["provider"].flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
-        self.init(surfaceID: id, kind: kind, provider: provider, sessionID: params["session_id"], message: message)
+        self.init(surfaceID: id, kind: kind, provider: provider, sessionID: params["session_id"], message: message,
+                  notificationType: params["notification_type"])
     }
 
     /// The pane number a hook is really running in, when that differs from the pane its
@@ -66,7 +78,10 @@ public struct AgentHookEvent: Equatable, Sendable {
     /// the teammate's hooks carry the lead's surface ID; only TMUX_PANE, which Claude sets to
     /// the teammate's own pane, tells the two apart.
     public static func paneNumberOverride(env: [String: String]) -> Int? {
-        guard let pane = env["TMUX_PANE"], pane.hasPrefix("%"),
+        // Real tmux running inside a pane numbers its own panes; those numbers mean nothing here.
+        guard let socket = env[VmuxDefaults.socketEnvVar], !socket.isEmpty,
+              let tmux = env["TMUX"], tmux.hasPrefix(socket + ","),
+              let pane = env["TMUX_PANE"], pane.hasPrefix("%"),
               let number = Int(pane.dropFirst()), number > 0,
               let own = env[VmuxDefaults.surfaceNumEnvVar], Int(own) != number else { return nil }
         return number
@@ -78,6 +93,7 @@ public struct AgentHookEvent: Equatable, Sendable {
         if let obj = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
             if let session = obj["session_id"] as? String { params["session_id"] = session }
             if let message = obj["message"] as? String { params["message"] = message }
+            if let type = obj["notification_type"] as? String { params["notification_type"] = type }
         }
         return params
     }

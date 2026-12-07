@@ -55,10 +55,10 @@ extension AppStore {
             var params = request.params
             if let raw = params["surface_number"], let number = Int(raw) {
                 // A teammate reporting from its own pane; see AgentHookEvent.paneNumberOverride.
-                guard let surf = surfaces.values.first(where: { $0.shortNumber == number }) else {
-                    return .failure(id: request.id, error: "Unknown surface")
+                // If no pane has that number, the pane named by the environment stands.
+                if let surf = surfaces.values.first(where: { $0.shortNumber == number && $0.kind == .terminal }) {
+                    params["surface_id"] = surf.id.uuidString
                 }
-                params["surface_id"] = surf.id.uuidString
             }
             guard let event = AgentHookEvent(params: params) else {
                 return .failure(id: request.id, error: "Malformed agent event")
@@ -192,6 +192,9 @@ extension AppStore {
             let action = request.params["action"] ?? "list"
             let label = request.params["label"] ?? "saved by hand"
             let wanted = request.params["id"] ?? "latest"
+            if action == "restore", (request.params["id"] ?? "").isEmpty {
+                return .failure(id: request.id, error: "Say which checkpoint: vmux checkpoint restore <id> (ids are in vmux checkpoint list)")
+            }
             let json: @Sendable (Checkpoint) -> JSONValue = { c in
                 .object(["id": .string(c.id), "commit": .string(String(c.commit.prefix(10))),
                          "label": .string(c.label), "seconds_ago": .int(Int(Date().timeIntervalSince(c.date)))])
@@ -273,7 +276,9 @@ extension AppStore {
             case "send":
                 guard !reviewComments.isEmpty else { return .failure(id: request.id, error: "No review comments to send") }
                 if let ws = resolveWorkspace(from: request.params) { selectedWorkspaceID = ws.id }
-                guard sendReviewComments() else { return .failure(id: request.id, error: "No terminal to send to") }
+                guard sendReviewComments() else {
+                    return .failure(id: request.id, error: "No pane to send to. An agent that is waiting on a question is skipped: answer it first.")
+                }
                 return .success(id: request.id)
             case "ci":
                 guard let ws = resolveWorkspace(from: request.params), sendCIFailureToAgent(in: ws) else {
@@ -405,6 +410,7 @@ extension AppStore {
                 "pane_count": .int(paneGroups.count),
                 "surface_count": .int(surfaces.count),
                 "unread_notifications": .int(totalUnreadCount),
+                "dock_badge": .int(dockBadgeCount),
                 "workspace_id": ws.map { .string($0.id.uuidString) } ?? .null,
                 "workspace_ref": ws.map { .string("workspace:\($0.shortNumber)") } ?? .null,
                 "workspace_name": ws.map { .string(workspaceDisplayTitle($0)) } ?? .null,

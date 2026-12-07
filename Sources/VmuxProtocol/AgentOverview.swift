@@ -47,6 +47,19 @@ public enum AgentOverview {
         return waiting[0]
     }
 
+    /// Which pane a message for "the agent" is typed into: an agent at its prompt, else one
+    /// that is working (it queues the message), else a plain terminal, the focused one first.
+    /// An agent stopped on a question is never chosen, because the Enter that submits the
+    /// message would answer the question.
+    public static func messageTarget(_ panes: [(id: UUID, state: AgentState?)], focused: UUID?) -> UUID? {
+        for wanted in [AgentState.idle, .working] {
+            if let hit = panes.first(where: { $0.state == wanted }) { return hit.id }
+        }
+        let plain = panes.filter { $0.state == nil }
+        if let focused, plain.contains(where: { $0.id == focused }) { return focused }
+        return plain.first?.id
+    }
+
     public static func label(_ state: AgentState?) -> String {
         switch state {
         case .needsInput: return "Needs input"

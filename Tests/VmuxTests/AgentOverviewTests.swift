@@ -37,9 +37,9 @@ import VmuxProtocol
 
     @Test func aTeammateHookReportsItsOwnPane() {
         // The lead's pane: both numbers agree, nothing to override.
-        #expect(AgentHookEvent.paneNumberOverride(env: ["TMUX_PANE": "%1", "VMUX_SURFACE_NUM": "1"]) == nil)
+        #expect(AgentHookEvent.paneNumberOverride(env: ["VMUX_SOCKET_PATH": "/s", "TMUX": "/s,1,0", "TMUX_PANE": "%1", "VMUX_SURFACE_NUM": "1"]) == nil)
         // A teammate: the lead's surface number, its own pane.
-        #expect(AgentHookEvent.paneNumberOverride(env: ["TMUX_PANE": "%4", "VMUX_SURFACE_NUM": "1"]) == 4)
+        #expect(AgentHookEvent.paneNumberOverride(env: ["VMUX_SOCKET_PATH": "/s", "TMUX": "/s,1,0", "TMUX_PANE": "%4", "VMUX_SURFACE_NUM": "1"]) == 4)
         #expect(AgentHookEvent.paneNumberOverride(env: ["VMUX_SURFACE_NUM": "1"]) == nil)
         #expect(AgentHookEvent.paneNumberOverride(env: ["TMUX_PANE": "%4"]) == nil)
         #expect(AgentHookEvent.paneNumberOverride(env: ["TMUX_PANE": "junk", "VMUX_SURFACE_NUM": "1"]) == nil)
@@ -131,5 +131,41 @@ import VmuxProtocol
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(7300)) == "2h")
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(200_000)) == "2d")
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(-5)) == "now")
+    }
+}
+
+@Suite struct ReviewFixTests {
+    @Test func realTmuxInsideAPaneIsNotMistakenForATeammate() {
+        // tmux's own socket, not vmux's: its pane numbers are its own business.
+        #expect(AgentHookEvent.paneNumberOverride(env: [
+            "VMUX_SOCKET_PATH": "/s", "TMUX": "/private/tmp/tmux-501/default,123,0", "TMUX_PANE": "%4", "VMUX_SURFACE_NUM": "1"
+        ]) == nil)
+        #expect(AgentHookEvent.paneNumberOverride(env: ["VMUX_SOCKET_PATH": "/s", "TMUX_PANE": "%4", "VMUX_SURFACE_NUM": "1"]) == nil)
+    }
+
+    @Test func anIdlePromptIsNotARequestForInput() {
+        let id = UUID()
+        #expect(AgentHookEvent(surfaceID: id, kind: .notification, message: "x", notificationType: "idle_prompt").isIdlePrompt)
+        #expect(!AgentHookEvent(surfaceID: id, kind: .notification, message: "Claude is waiting for your input", notificationType: "permission_prompt").isIdlePrompt)
+        #expect(AgentHookEvent(surfaceID: id, kind: .notification, message: "Claude is waiting for your input").isIdlePrompt)
+        #expect(!AgentHookEvent(surfaceID: id, kind: .notification, message: "Claude needs your permission to use Bash").isIdlePrompt)
+        #expect(!AgentHookEvent(surfaceID: id, kind: .stop, message: "waiting for your input").isIdlePrompt)
+        let parsed = AgentHookEvent(params: ["surface_id": id.uuidString, "event": "Notification", "notification_type": "idle_prompt"])
+        #expect(parsed?.isIdlePrompt == true)
+    }
+
+    @Test func aMessageIsNeverTypedIntoAnAgentWaitingOnAQuestion() {
+        let asking = UUID(), idle = UUID(), busy = UUID(), shell = UUID(), shell2 = UUID()
+        #expect(AgentOverview.messageTarget([(asking, .needsInput), (busy, .working), (idle, .idle)], focused: asking) == idle)
+        #expect(AgentOverview.messageTarget([(asking, .needsInput), (busy, .working)], focused: asking) == busy)
+        #expect(AgentOverview.messageTarget([(asking, .needsInput)], focused: asking) == nil)
+        #expect(AgentOverview.messageTarget([(asking, .needsInput), (shell, nil), (shell2, nil)], focused: shell2) == shell2)
+        #expect(AgentOverview.messageTarget([(asking, .needsInput), (shell, nil)], focused: asking) == shell)
+    }
+
+    @Test func shortcutsAreShownAsKeyGlyphs() {
+        #expect(ShortcutSpec.parse("cmd+shift+n")?.glyphs == "⇧⌘N")
+        #expect(ShortcutSpec.parse("ctrl+opt+left")?.glyphs == "⌃⌥←")
+        #expect(ShortcutSpec.parse("cmd+,")?.glyphs == "⌘,")
     }
 }

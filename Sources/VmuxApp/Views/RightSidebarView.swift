@@ -107,7 +107,7 @@ struct RightSidebarView: View {
 
                                     Text(file.path)
                                         .font(.system(size: 11.5, design: .monospaced))
-                                        .foregroundStyle(isSelected ? .white : VmuxTheme.textPrimary)
+                                        .foregroundStyle(VmuxTheme.textPrimary)
                                         .lineLimit(1)
                                         .truncationMode(.head)
 

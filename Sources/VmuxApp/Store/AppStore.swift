@@ -98,6 +98,11 @@ final class AppStore {
 
     var collapsedGroups: Set<String> = []
     var groupingWorkspaceID: UUID? = nil
+    @ObservationIgnored var dockBadgeStarted = false
+    /// What the Dock badge shows; 0 means no badge.
+    @ObservationIgnored var dockBadgeCount = 0
+    /// The toolbar or footer control under the pointer, for its hover highlight.
+    var hoveredControlID: String? = nil
     /// Checkpoints of the focused pane's repository, newest first; filled when the list opens.
     var checkpoints: [Checkpoint] = []
     var checkpointsRoot: String? = nil
@@ -1852,12 +1857,14 @@ final class AppStore {
             return nil
         }
 
+        var madeWorktree = false
         if useGitWorktree, let baseCWD = primarySurface(for: sourceWS)?.cwd {
             let shortToken = String(UUID().uuidString.prefix(4)).lowercased()
             if let rootPath = gitTopLevelSync(at: baseCWD) {
                 let worktreePath = "\(rootPath)-fork-\(shortToken)"
                 let branchName = "fork/\(shortToken)"
                 if createGitWorktreeSync(repoRoot: rootPath, worktreePath: worktreePath, branchName: branchName) {
+                    madeWorktree = true
                     let remappedPanes: [PersistedPaneGroup] = snap.panes.map { pg in
                         let remappedSurfs = pg.surfaces.map { s in
                             PersistedSurface(
@@ -1896,7 +1903,7 @@ final class AppStore {
         guard workspaces.count > beforeCount, let forked = workspaces.last else { return nil }
         forked.customName = newName ?? "\(workspaceDisplayTitle(sourceWS)) (fork)"
         recordEvent("workspace.fork", detail: workspaceDisplayTitle(forked), workspaceID: forked.id)
-        if useGitWorktree { runWorkspaceSetup(in: forked) }
+        if madeWorktree { runWorkspaceSetup(in: forked) }
         savePersistedState()
         return forked
     }
@@ -2564,6 +2571,7 @@ final class AppStore {
                 setPORT: VmuxConfigService.loadProjectConfig(in: surface.cwd)?.usePort == true
             )
         ))
+        if fontSizeOffset != 0 { controller.setFontSize(ghosttyConfig.fontSize + fontSizeOffset) }
         controller.onTitleChange = { [weak self] title in
             self?.surfaces[surface.id]?.terminalTitle = title
         }
