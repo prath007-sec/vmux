@@ -106,16 +106,21 @@ actor SystemMonitor {
         let state = (obj["state"] as? String) ?? "OPEN"
         let url = (obj["url"] as? String) ?? ""
         var ci: PRCIStatus = .none
+        var failing: [String] = []
         if let checks = obj["statusCheckRollup"] as? [[String: Any]], !checks.isEmpty {
             var sawPending = false
             var sawPassing = false
             var sawFailing = false
             for chk in checks {
+
                 let conclusion = ((chk["conclusion"] as? String) ?? "").uppercased()
                 let status = ((chk["status"] as? String) ?? "").uppercased()
                 let stateStr = ((chk["state"] as? String) ?? "").uppercased()
                 if conclusion == "FAILURE" || conclusion == "TIMED_OUT" || stateStr == "FAILURE" || stateStr == "ERROR" {
                     sawFailing = true
+                    if let name = (chk["name"] as? String) ?? (chk["context"] as? String), !failing.contains(name) {
+                        failing.append(name)
+                    }
                 } else if status == "IN_PROGRESS" || status == "QUEUED" || stateStr == "PENDING" {
                     sawPending = true
                 } else if conclusion == "SUCCESS" || stateStr == "SUCCESS" {
@@ -126,7 +131,7 @@ actor SystemMonitor {
             else if sawPending { ci = .pending }
             else if sawPassing { ci = .passing }
         }
-        return WorkspacePRInfo(number: number, state: state, url: url, ciStatus: ci)
+        return WorkspacePRInfo(number: number, state: state, url: url, ciStatus: ci, failingChecks: failing)
     }
 
     private func cachedGitDirty(at path: String, isAppActive: Bool) -> Bool {

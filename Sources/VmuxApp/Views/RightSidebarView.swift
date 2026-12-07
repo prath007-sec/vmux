@@ -142,9 +142,9 @@ struct RightSidebarView: View {
 
                 ScrollView([.horizontal, .vertical]) {
                     VStack(alignment: .leading, spacing: 0) {
-                        let lines = store.selectedDiffText.split(separator: "\n", omittingEmptySubsequences: false)
-                        ForEach(Array(lines.enumerated()), id: \.offset) { _, rawLine in
-                            let line = String(rawLine)
+                        let file = store.selectedDiffFilePath ?? ""
+                        ForEach(DiffLine.parse(store.selectedDiffText), id: \.index) { diffLine in
+                            let line = diffLine.text
                             Text(line.isEmpty ? " " : line)
                                 .font(.system(size: 11, design: .monospaced))
                                 .foregroundStyle(diffLineTextColor(line))
@@ -152,12 +152,93 @@ struct RightSidebarView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 1)
                                 .background(diffLineBgColor(line))
+                                .contentShape(Rectangle())
+                                .onTapGesture {
+                                    if diffLine.isCommentable { store.beginReviewComment(onLine: diffLine.index) }
+                                }
+                                .help(diffLine.isCommentable ? "Click to comment on this line" : "")
+
+                            let number = diffLine.newLine ?? diffLine.oldLine
+                            ForEach(store.reviewComments.filter { $0.file == file && $0.line == number && $0.removed == (diffLine.kind == .removed) && diffLine.isCommentable }) { comment in
+                                HStack(alignment: .top, spacing: 6) {
+                                    Image(systemName: "text.bubble.fill")
+                                        .font(.system(size: 10))
+                                        .foregroundStyle(VmuxTheme.amber)
+                                    Text(comment.comment)
+                                        .font(.system(size: 11))
+                                        .foregroundStyle(VmuxTheme.textPrimary)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                    Spacer(minLength: 4)
+                                    Button {
+                                        store.removeReviewComment(comment.id)
+                                    } label: {
+                                        Image(systemName: "xmark")
+                                            .font(.system(size: 8.5, weight: .bold))
+                                            .foregroundStyle(VmuxTheme.textMuted)
+                                    }
+                                    .buttonStyle(.plain)
+                                    .accessibilityLabel("Remove comment")
+                                }
+                                .padding(.horizontal, 10)
+                                .padding(.vertical, 5)
+                                .frame(width: 300, alignment: .leading)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.amber.opacity(0.14)))
+                                .padding(.leading, 18)
+                                .padding(.vertical, 2)
+                            }
+
+                            if store.reviewDraftLine == diffLine.index {
+                                HStack(spacing: 6) {
+                                    TextField("Comment for the agent…", text: $store.reviewDraftText, onCommit: {
+                                        store.commitReviewComment()
+                                    })
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11))
+                                    .foregroundStyle(VmuxTheme.textPrimary)
+                                    Button("Add") { store.commitReviewComment() }
+                                        .font(.system(size: 10.5, weight: .semibold))
+                                        .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
+                                        .buttonStyle(.plain)
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .frame(width: 300)
+                                .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.panelBg))
+                                .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.activeWorkspaceBlue.opacity(0.7), lineWidth: 1))
+                                .padding(.leading, 18)
+                                .padding(.vertical, 2)
+                            }
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.vertical, 6)
                 }
                 .background(VmuxTheme.canvasBg)
+
+                if !store.reviewComments.isEmpty {
+                    Rectangle().fill(VmuxTheme.divider).frame(height: 1)
+                    HStack(spacing: 8) {
+                        Text(store.reviewComments.count == 1 ? "1 comment" : "\(store.reviewComments.count) comments")
+                            .font(.system(size: 11, weight: .medium))
+                            .foregroundStyle(VmuxTheme.textSecondary)
+                        Spacer()
+                        Button("Clear") { store.reviewComments.removeAll() }
+                            .font(.system(size: 11))
+                            .foregroundStyle(VmuxTheme.textSecondary)
+                            .buttonStyle(.plain)
+                        Button("Send to Agent") { store.sendReviewComments() }
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(.white)
+                            .padding(.horizontal, 9)
+                            .padding(.vertical, 4)
+                            .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.activeWorkspaceBlue))
+                            .buttonStyle(.plain)
+                            .help("Sends every comment to this workspace's agent as one message")
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 7)
+                    .background(VmuxTheme.sidebarBg)
+                }
             }
         }
     }

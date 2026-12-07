@@ -70,6 +70,60 @@ import VmuxProtocol
         #expect(atEnd?.text.hasSuffix("END") == true)
     }
 
+    @Test func diffLinesAreNumberedFromTheirHunk() {
+        let diff = """
+        diff --git a/f.swift b/f.swift
+        --- a/f.swift
+        +++ b/f.swift
+        @@ -10,4 +10,5 @@ func x()
+         keep
+        -old
+        +new one
+        +new two
+         tail
+        @@ -40 +41,2 @@
+         far
+        +added
+        """
+        let lines = DiffLine.parse(diff)
+        #expect(lines.map(\.kind) == [.meta, .meta, .meta, .hunk, .context, .removed, .added, .added, .context, .hunk, .context, .added])
+        #expect(lines.map(\.newLine) == [nil, nil, nil, nil, 10, nil, 11, 12, 13, nil, 41, 42])
+        #expect(lines.map(\.oldLine) == [nil, nil, nil, nil, 10, 11, nil, nil, 12, nil, 40, nil])
+        #expect(lines.filter(\.isCommentable).count == 7)
+    }
+
+    @Test func reviewMessageListsCommentsInFileAndLineOrder() {
+        let lines = DiffLine.parse("@@ -1,2 +1,2 @@\n-let a = 1\n+let a = 2\n same")
+        let comments = [
+            ReviewComment(file: "z.swift", diffLine: lines[2], comment: " why 2? \n really"),
+            ReviewComment(file: "a.swift", diffLine: lines[3], comment: "rename this"),
+            ReviewComment(file: "a.swift", diffLine: lines[1], comment: "keep the old value")
+        ]
+        let message = ReviewComments.message(comments).split(separator: "\n").map(String.init)
+        #expect(message.count == 4)
+        #expect(message[0].contains("3 comments"))
+        #expect(message[1] == "1. a.swift:1 (removed line) — `let a = 1` — keep the old value")
+        #expect(message[2] == "2. a.swift:2 — `same` — rename this")
+        #expect(message[3] == "3. z.swift:1 — `let a = 2` — why 2?   really")
+        #expect(ReviewComments.message([]).isEmpty)
+        #expect(ReviewComments.message([comments[1]]).hasPrefix("I reviewed your changes and have 1 comment. Please address it:"))
+    }
+
+    @Test func ciMessageNamesTheFailingChecks() {
+        let text = ReviewComments.ciMessage(prNumber: 7, url: "https://x/pull/7", failing: ["build-and-test", "lint"])
+        #expect(text.contains("pull request #7 (https://x/pull/7)"))
+        #expect(text.contains("Failing checks: build-and-test, lint."))
+        #expect(text.contains("gh pr checks 7"))
+        #expect(!text.contains("\n"))
+        #expect(!ReviewComments.ciMessage(prNumber: 7, url: "", failing: []).contains("Failing checks"))
+    }
+
+    @Test func severalLinesGoInAsOnePaste() {
+        #expect(TerminalPaste.bytes(for: "one line") == Array("one line".utf8))
+        let pasted = String(decoding: TerminalPaste.bytes(for: "a\nb"), as: UTF8.self)
+        #expect(pasted == "\u{1B}[200~a\nb\u{1B}[201~")
+    }
+
     @Test func ageReadsShort() {
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(2)) == "now")
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(45)) == "45s")

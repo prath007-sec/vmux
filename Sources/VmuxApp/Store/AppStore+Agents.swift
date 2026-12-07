@@ -178,6 +178,78 @@ extension AppStore {
         showFindBar = true
         runFindSearch(forward: false, resetIndex: true)
     }
+
+    // MARK: - Sending text to an agent
+
+    /// The pane to hand a message to in a workspace: an agent waiting for a prompt if there
+    /// is one, then any agent, then the focused terminal.
+    func agentTarget(in workspace: WorkspaceModel) -> UUID? {
+        let ids = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }
+            .filter { terminalControllers[$0] != nil }
+        for wanted in [AgentState.idle, .needsInput, .working] {
+            if let id = ids.first(where: { surfaces[$0]?.agentState == wanted }) { return id }
+        }
+        if let focused = paneGroups[workspace.focusedPaneID]?.selectedSurfaceID, ids.contains(focused) { return focused }
+        return ids.first
+    }
+
+    /// Types `text` into a terminal and presses Enter. Several lines go in as one paste, and
+    /// Enter follows a moment later: sent together, a full-screen program would treat the
+    /// newline as part of the paste and not submit.
+    @discardableResult
+    func submitText(_ text: String, toSurface surfaceID: UUID) -> Bool {
+        guard let term = terminalControllers[surfaceID], !text.isEmpty else { return false }
+        term.sendText(String(decoding: TerminalPaste.bytes(for: text), as: UTF8.self))
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) { [weak self] in
+            self?.terminalControllers[surfaceID]?.sendText("\r")
+        }
+        return true
+    }
+
+    // MARK: - Review comments
+
+    func beginReviewComment(onLine index: Int) {
+        reviewDraftLine = (reviewDraftLine == index) ? nil : index
+        reviewDraftText = ""
+    }
+
+    /// Saves the comment being written against the diff line it was opened on.
+    @discardableResult
+    func commitReviewComment() -> Bool {
+        defer { reviewDraftLine = nil; reviewDraftText = "" }
+        guard let index = reviewDraftLine, let file = selectedDiffFilePath,
+              !reviewDraftText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              let line = DiffLine.parse(selectedDiffText).first(where: { $0.index == index }), line.isCommentable else {
+            return false
+        }
+        reviewComments.append(ReviewComment(file: file, diffLine: line, comment: reviewDraftText))
+        return true
+    }
+
+    func removeReviewComment(_ id: UUID) {
+        reviewComments.removeAll { $0.id == id }
+    }
+
+    /// Sends every pending comment to the selected workspace's agent as one message.
+    @discardableResult
+    func sendReviewComments() -> Bool {
+        guard !reviewComments.isEmpty, let ws = selectedWorkspace, let target = agentTarget(in: ws) else { return false }
+        guard submitText(ReviewComments.message(reviewComments), toSurface: target) else { return false }
+        recordEvent("review.sent", detail: "\(reviewComments.count) comment(s) to \(surfaces[target]?.displayTitle ?? "pane")")
+        reviewComments.removeAll()
+        return true
+    }
+
+    /// Asks a workspace's agent to fix its failing pull request checks.
+    @discardableResult
+    func sendCIFailureToAgent(in workspace: WorkspaceModel) -> Bool {
+        guard let pr = primarySurface(for: workspace)?.prInfo, pr.ciStatus == .failing,
+              let target = agentTarget(in: workspace) else { return false }
+        let text = ReviewComments.ciMessage(prNumber: pr.number, url: pr.url, failing: pr.failingChecks ?? [])
+        guard submitText(text, toSurface: target) else { return false }
+        recordEvent("ci.sent", detail: "PR #\(pr.number) to \(surfaces[target]?.displayTitle ?? "pane")")
+        return true
+    }
 }
 
 struct PaneSearchResult: Equatable {

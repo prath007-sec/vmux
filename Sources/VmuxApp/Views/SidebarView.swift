@@ -779,6 +779,9 @@ private struct SidebarWorkspaceRow: View {
                     Button("Clear Group") { store.setWorkspaceGroup(workspace.id, name: nil) }
                 }
             }
+            if store.primarySurface(for: workspace)?.prInfo?.ciStatus == .failing {
+                Button("Send Failing CI to Agent") { store.sendCIFailureToAgent(in: workspace) }
+            }
             Button(workspace.isMarkedDone ? "Unmark Done (⌘;)" : "Mark as Done (⌘;)") {
                 workspace.isMarkedDone.toggle()
             }

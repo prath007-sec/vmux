@@ -185,6 +185,56 @@ extension AppStore {
                 "available": .array(VmuxThemePreset.allCases.map { .string($0.rawValue) })
             ]))
 
+        case "inspector":
+            // Shows a tab of the right sidebar, or hides the sidebar.
+            let wanted = (request.params["tab"] ?? "").lowercased()
+            if wanted == "hide" || wanted == "close" {
+                showRightSidebar = false
+            } else if let tab = RightSidebarTab.allCases.first(where: { $0.rawValue.lowercased() == wanted }) {
+                rightSidebarTab = tab
+                showRightSidebar = true
+                if tab == .changes { refreshDiffInspector() }
+            } else {
+                let names = RightSidebarTab.allCases.map { $0.rawValue.lowercased() }.joined(separator: ", ")
+                return .failure(id: request.id, error: "Choose one of: \(names), hide")
+            }
+            return .success(id: request.id)
+
+        case "review":
+            let json: ([ReviewComment]) -> JSONValue = { comments in
+                .array(comments.map { c in
+                    .object(["file": .string(c.file), "line": c.line.map { .int($0) } ?? .null,
+                             "code": .string(c.code), "comment": .string(c.comment)])
+                })
+            }
+            switch request.params["action"] ?? "list" {
+            case "add":
+                guard let file = request.params["file"], let comment = request.params["comment"],
+                      !comment.trimmingCharacters(in: .whitespaces).isEmpty else {
+                    return .failure(id: request.id, error: "review add needs --file and --comment")
+                }
+                reviewComments.append(ReviewComment(
+                    file: file, line: request.params["line"].flatMap(Int.init), removed: false,
+                    code: request.params["code"] ?? "", comment: comment
+                ))
+                return .success(id: request.id, data: json(reviewComments))
+            case "clear":
+                reviewComments.removeAll()
+                return .success(id: request.id)
+            case "send":
+                guard !reviewComments.isEmpty else { return .failure(id: request.id, error: "No review comments to send") }
+                if let ws = resolveWorkspace(from: request.params) { selectedWorkspaceID = ws.id }
+                guard sendReviewComments() else { return .failure(id: request.id, error: "No terminal to send to") }
+                return .success(id: request.id)
+            case "ci":
+                guard let ws = resolveWorkspace(from: request.params), sendCIFailureToAgent(in: ws) else {
+                    return .failure(id: request.id, error: "This workspace has no pull request with failing checks")
+                }
+                return .success(id: request.id)
+            default:
+                return .success(id: request.id, data: json(reviewComments))
+            }
+
         case "search_panes":
             guard let query = request.params["query"], !query.trimmingCharacters(in: .whitespaces).isEmpty else {
                 return .failure(id: request.id, error: "Missing query")
