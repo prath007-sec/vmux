@@ -296,6 +296,9 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
             envDict["TMUX"] = "\(VmuxDefaults.socketPath),\(getpid()),0"
             envDict["TMUX_PANE"] = "%\(surfaceShortNumber)"
             envDict["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1"
+            // Seeing TMUX, Claude assumes tmux's limits and drops to 256 colours. This is not
+            // tmux: the pane draws full colour.
+            envDict["CLAUDE_CODE_TMUX_TRUECOLOR"] = "1"
         }
         envDict["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
 
@@ -540,6 +543,7 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
               TMUX="${VMUX_SOCKET_PATH:-/tmp/vmux.sock},$$,0" \
               TMUX_PANE="%${VMUX_SURFACE_NUM:-1}" \
               CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 \
+              CLAUDE_CODE_TMUX_TRUECOLOR=1 \
               command "$bin" "$@"
             }
             claude() { __vmux_claude_exec claude "$@"; }

@@ -158,6 +158,8 @@ public enum AgentWrapper {
         if (env["TMUX"] ?? "").isEmpty { out["TMUX"] = "\(socket),\(getpid()),0" }
         if (env["TMUX_PANE"] ?? "").isEmpty { out["TMUX_PANE"] = "%\(env[VmuxDefaults.surfaceNumEnvVar] ?? "1")" }
         if env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] == nil { out["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1" }
+        // Without this Claude takes the pane for real tmux and drops to 256 colours.
+        if env["CLAUDE_CODE_TMUX_TRUECOLOR"] == nil { out["CLAUDE_CODE_TMUX_TRUECOLOR"] = "1" }
         let path = env["PATH"] ?? "/usr/bin:/bin"
         if !path.split(separator: ":").contains(Substring(shimDirectory)) {
             out["PATH"] = shimDirectory + ":" + path

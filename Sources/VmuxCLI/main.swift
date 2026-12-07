@@ -754,6 +754,16 @@ struct VmuxCLI {
         }
 
         switch sub {
+        case "show-options", "show", "show-window-options", "showw":
+            // Asked for one option's value (-v): answer the ones agents check. Panes here do
+            // report focus changes, so say so; anything else is unset, as in stock tmux.
+            let name = rest.last ?? ""
+            let known = ["focus-events": "on", "allow-passthrough": "on", "prefix": "C-b", "default-shell": ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"]
+            if let value = known[name] {
+                print(rest.contains(where: { $0.hasPrefix("-") && $0.contains("v") }) ? value : "\(name) \(value)")
+            }
+            return
+
         case "display-message", "display":
             if let resp = try? sendRequest(VmuxRequest(command: "tmux_info", params: params), socketPath: targetSocket),
                resp.ok {
