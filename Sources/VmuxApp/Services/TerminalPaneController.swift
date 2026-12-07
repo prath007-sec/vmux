@@ -79,6 +79,7 @@ final class OutputRingBuffer: @unchecked Sendable {
 @MainActor
 final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcessDelegate {
     let surfaceID: UUID
+    let surfaceShortNumber: Int
     var paneID: UUID
     var workspaceID: UUID
     let terminalView: VmuxTerminalView
@@ -91,6 +92,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     var onFilesDropped: (([URL]) -> Void)?
 
     private var process: LocalProcess!
+    private var currentCWD: String
     private let outputBuffer = OutputRingBuffer()
     private var oscObservation: TerminalOscObservation?
     private var hasStarted = false
@@ -101,6 +103,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
 
     init(
         surfaceID: UUID,
+        surfaceShortNumber: Int = 1,
         paneID: UUID,
         workspaceID: UUID,
         initialCWD: String,
@@ -109,8 +112,10 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         restoredScrollback: String? = nil
     ) {
         self.surfaceID = surfaceID
+        self.surfaceShortNumber = surfaceShortNumber
         self.paneID = paneID
         self.workspaceID = workspaceID
+        self.currentCWD = initialCWD
         self.fontFamilyName = ghosttyConfig.fontFamily
         self.terminalView = VmuxTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
         super.init()
@@ -226,13 +231,8 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         }
     }
 
-    private func startShell(cwd: String, customCommand: String?) {
-        guard !hasStarted else { return }
-        hasStarted = true
-
+    private func buildEnvironment(includeTmuxShim: Bool = false, extraEnv: [String: String] = [:]) -> [String] {
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
-
         var envDict = ProcessInfo.processInfo.environment
         // Strip transient agent-harness metadata and local proxy vars so child shells stay clean
         envDict.removeValue(forKey: "ANTIGRAVITY_SOURCE_METADATA")
@@ -260,6 +260,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         envDict[VmuxDefaults.workspaceEnvVar] = workspaceID.uuidString
         envDict[VmuxDefaults.paneEnvVar] = paneID.uuidString
         envDict[VmuxDefaults.surfaceEnvVar] = surfaceID.uuidString
+        envDict[VmuxDefaults.surfaceNumEnvVar] = "\(surfaceShortNumber)"
 
         if URL(fileURLWithPath: shell).lastPathComponent == "zsh",
            let shimDir = Self.ensureZshIntegrationDirectory() {
@@ -270,8 +271,10 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         let existingPath = envDict["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         let resBinDir = (Bundle.main.resourceURL?.appendingPathComponent("bin").path) ?? ""
         let macosDir = (Bundle.main.executableURL?.deletingLastPathComponent().path) ?? ""
+        let agentShimsDir1 = (Bundle.main.resourceURL?.appendingPathComponent("agent-shims").path) ?? ""
+        let agentShimsDir = FileManager.default.fileExists(atPath: agentShimsDir1) ? agentShimsDir1 : "/Applications/Vmux.app/Contents/Resources/agent-shims"
         let homeDir = NSHomeDirectory()
-        let extraPaths = [
+        var extraPaths = [
             resBinDir,
             macosDir,
             "/opt/homebrew/bin",
@@ -280,10 +283,29 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
             homeDir + "/.claude/local",
             homeDir + "/.gemini/bin"
         ].filter { !$0.isEmpty }
+        if includeTmuxShim {
+            extraPaths.insert(agentShimsDir, at: 0)
+            envDict["TMUX"] = "\(VmuxDefaults.socketPath),\(getpid()),0"
+            envDict["TMUX_PANE"] = "%\(surfaceShortNumber)"
+            envDict["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1"
+        }
         envDict["PATH"] = (extraPaths + [existingPath]).joined(separator: ":")
 
-        let envArray = envDict.map { "\($0.key)=\($0.value)" }
+        for (k, v) in extraEnv {
+            envDict[k] = v
+        }
+        return envDict.map { "\($0.key)=\($0.value)" }
+    }
+
+    private func startShell(cwd: String, customCommand: String?) {
+        guard !hasStarted else { return }
+        hasStarted = true
+
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
+        let envArray = buildEnvironment(includeTmuxShim: false)
         let safeCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
+        self.currentCWD = safeCWD
 
         process.startProcess(
             executable: shell,
@@ -293,10 +315,40 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
             currentDirectory: safeCWD
         )
 
-        if let cmd = customCommand, !cmd.isEmpty {
+        if let cmd = customCommand, !cmd.isEmpty, cmd != "__vmux_tmux_hold__" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.30) { [weak self] in
                 self?.sendText(cmd + "\n")
             }
+        }
+    }
+
+    func respawn(cwd: String? = nil, command: String, extraEnv: [String: String] = [:]) {
+        let oldFD: Int32 = process.running ? process.childfd : -1
+        let oldPID = shellPID
+        SystemMonitor.reapProcessTree(shellPID: oldPID, childFD: oldFD)
+        process.terminate()
+
+        let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
+        let execName = URL(fileURLWithPath: shell).lastPathComponent
+        let targetCWD = (cwd?.isEmpty == false && FileManager.default.fileExists(atPath: cwd!)) ? cwd! : currentCWD
+        let safeCWD = FileManager.default.fileExists(atPath: targetCWD) ? targetCWD : NSHomeDirectory()
+        self.currentCWD = safeCWD
+
+        let clearBytes = Array("\u{001B}[2J\u{001B}[H".utf8)
+        terminalView.feed(byteArray: clearBytes[...])
+
+        let envArray = buildEnvironment(includeTmuxShim: true, extraEnv: extraEnv)
+        let newProc = LocalProcess(delegate: self)
+        self.process = newProc
+        newProc.startProcess(
+            executable: shell,
+            args: ["-c", command],
+            environment: envArray,
+            execName: execName,
+            currentDirectory: safeCWD
+        )
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+            self?.refreshSizeAndDisplay()
         }
     }
 
@@ -427,6 +479,20 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                   fi
                   eval "$(vmux completion zsh 2>/dev/null)" 2>/dev/null || true
                 fi
+                __vmux_claude_exec() {
+                  local bin="$1"
+                  shift
+                  local shim="/Applications/Vmux.app/Contents/Resources/agent-shims"
+                  local new_path="$PATH"
+                  [[ -d "$shim" ]] && new_path="$shim:$PATH"
+                  PATH="$new_path" \
+                  TMUX="${VMUX_SOCKET_PATH:-/tmp/vmux.sock},$$,0" \
+                  TMUX_PANE="%${VMUX_SURFACE_NUM:-1}" \
+                  CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 \
+                  command "$bin" "$@"
+                }
+                claude() { __vmux_claude_exec claude "$@"; }
+                fcc-claude() { __vmux_claude_exec fcc-claude "$@"; }
                 """),
                 (".zlogin", """
                 [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
@@ -454,7 +520,8 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
 
     nonisolated func processTerminated(_ source: LocalProcess, exitCode: Int32?) {
         Task { @MainActor [weak self] in
-            self?.onProcessExit?(exitCode)
+            guard let self, source === self.process else { return }
+            self.onProcessExit?(exitCode)
         }
     }
 

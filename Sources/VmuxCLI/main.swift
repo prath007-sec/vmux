@@ -391,6 +391,8 @@ struct VmuxCLI {
         let existingPath = ProcessInfo.processInfo.environment["PATH"] ?? "/usr/bin:/bin"
         setenv("PATH", "\(shimDir):\(existingPath)", 1)
         setenv("TMUX", "\(VmuxDefaults.socketPath),\(getpid()),0", 1)
+        let surfNum = ProcessInfo.processInfo.environment[VmuxDefaults.surfaceNumEnvVar] ?? "1"
+        setenv("TMUX_PANE", "%\(surfNum)", 1)
         setenv("CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS", "1", 0)
         var cmdArgs = args
         if cmdArgs.isEmpty {
@@ -405,26 +407,67 @@ struct VmuxCLI {
     }
 
     private static func runTmuxCompatShim(_ args: [String]) {
-        guard let sub = args.first else { exit(0) }
-        if sub == "-V" || sub == "-v" {
-            print("tmux 3.4 (vmux-shim)")
-            exit(0)
+        // Strip leading global tmux options (-S <sock>, -L <name>, -f <cfg>, -V, -u, etc.)
+        var idx = 0
+        var socketOverride: String? = nil
+        let globalValueOpts: Set<String> = ["-S", "-L", "-f", "-c"]
+        let globalBoolOpts: Set<String> = ["-u", "-2", "-8", "-C", "-l", "-N"]
+        while idx < args.count {
+            let tok = args[idx]
+            if tok == "-V" || tok == "-v" {
+                print("tmux 3.4")
+                exit(0)
+            }
+            if globalValueOpts.contains(tok), idx + 1 < args.count {
+                if tok == "-S" {
+                    let cand = args[idx + 1]
+                    if cand.hasPrefix("/") && FileManager.default.fileExists(atPath: cand) {
+                        socketOverride = cand
+                    }
+                }
+                idx += 2
+                continue
+            }
+            if globalBoolOpts.contains(tok) {
+                idx += 1
+                continue
+            }
+            if tok.hasPrefix("-") {
+                idx += 1
+                continue
+            }
+            break
         }
-        let rest = Array(args.dropFirst())
+
+        guard idx < args.count else { exit(0) }
+        let sub = args[idx]
+        let rest = Array(args.dropFirst(idx + 1))
+        let targetSocket = socketOverride ?? VmuxDefaults.socketPath
         var params = defaultEnvParams()
+
         func parseTmux(_ argv: [String]) -> (opts: [String: String], bools: Set<String>, pos: [String]) {
             var opts: [String: String] = [:]
             var bools: Set<String> = []
             var pos: [String] = []
             var i = 0
-            let takesVal: Set<String> = ["-t", "-c", "-F", "-l", "-p", "-n", "-s"]
+            let takesVal: Set<String> = ["-t", "-c", "-F", "-l", "-n", "-s", "-T", "-x", "-y"]
             while i < argv.count {
                 let a = argv[i]
-                if a.hasPrefix("-") && a.count >= 2 {
+                if a == "--" {
+                    if i + 1 < argv.count {
+                        pos.append(contentsOf: argv[(i + 1)...])
+                    }
+                    break
+                }
+                if a.hasPrefix("-") && a.count >= 2 && !a.hasPrefix("--") {
                     if takesVal.contains(a), i + 1 < argv.count {
                         opts[a] = argv[i + 1]
                         i += 2
                         continue
+                    } else if a.count > 2 {
+                        for ch in a.dropFirst() {
+                            bools.insert("-\(ch)")
+                        }
                     } else {
                         bools.insert(a)
                     }
@@ -437,38 +480,212 @@ struct VmuxCLI {
         }
 
         let parsed = parseTmux(rest)
-        if let target = parsed.opts["-t"], target.hasPrefix("%") {
-            params["surface"] = "surface:" + target.dropFirst()
+        var targetWasWindow = false
+        if let target = parsed.opts["-t"], !target.isEmpty {
+            if target.hasPrefix("%") {
+                params["surface"] = "surface:" + target.dropFirst()
+                params.removeValue(forKey: "surface_id")
+                params.removeValue(forKey: "pane_id")
+                params.removeValue(forKey: "pane")
+                params.removeValue(forKey: "workspace_id")
+                params.removeValue(forKey: "workspace")
+            } else if target.hasPrefix("@") {
+                params["workspace"] = "workspace:" + target.dropFirst()
+                params.removeValue(forKey: "workspace_id")
+                params.removeValue(forKey: "pane_id")
+                params.removeValue(forKey: "pane")
+                params.removeValue(forKey: "surface_id")
+                params.removeValue(forKey: "surface")
+                targetWasWindow = true
+            } else {
+                let sessionPart = String(target.split(separator: ":", maxSplits: 1).first ?? Substring(target))
+                if !sessionPart.isEmpty && sessionPart != "vmux" && sessionPart != "current" {
+                    params["workspace"] = sessionPart
+                }
+                params.removeValue(forKey: "workspace_id")
+                params.removeValue(forKey: "pane_id")
+                params.removeValue(forKey: "pane")
+                params.removeValue(forKey: "surface_id")
+                params.removeValue(forKey: "surface")
+            }
+        } else if params["surface_id"] == nil,
+                  let tmuxPane = ProcessInfo.processInfo.environment["TMUX_PANE"],
+                  tmuxPane.hasPrefix("%") {
+            params["surface"] = "surface:" + tmuxPane.dropFirst()
+        }
+
+        func formatTmux(_ template: String, info: [String: JSONValue]?, paneOverride: String? = nil) -> String {
+            let paneVal = paneOverride ?? info?["pane_id"]?.stringValue ?? "%1"
+            let winVal = info?["window_id"]?.stringValue ?? "@1"
+            let winNameVal = info?["window_name"]?.stringValue ?? "vmux"
+            let sessVal = info?["session_name"]?.stringValue ?? "vmux"
+            return template
+                .replacingOccurrences(of: "#{pane_id}", with: paneVal)
+                .replacingOccurrences(of: "#{window_id}", with: winVal)
+                .replacingOccurrences(of: "#{window_name}", with: winNameVal)
+                .replacingOccurrences(of: "#{session_name}", with: sessVal)
         }
 
         switch sub {
-        case "split-window", "splitw":
-            params["direction"] = parsed.bools.contains("-v") ? "down" : "right"
-            if !parsed.pos.isEmpty {
-                params["command"] = parsed.pos.joined(separator: " ")
+        case "display-message", "display":
+            if let resp = try? sendRequest(VmuxRequest(command: "tmux_info", params: params), socketPath: targetSocket),
+               resp.ok {
+                let tmpl = parsed.opts["-F"] ?? parsed.pos.first ?? "#{pane_id}"
+                print(formatTmux(tmpl, info: resp.data?.objectValue))
+                exit(0)
             }
-            if let resp = try? sendRequest(VmuxRequest(command: "split", params: params), socketPath: VmuxDefaults.socketPath),
+            let fallbackNum = ProcessInfo.processInfo.environment[VmuxDefaults.surfaceNumEnvVar] ?? "1"
+            let tmpl = parsed.opts["-F"] ?? parsed.pos.first ?? "#{pane_id}"
+            print(formatTmux(tmpl, info: nil, paneOverride: "%\(fallbackNum)"))
+            exit(0)
+
+        case "list-panes", "listp":
+            if targetWasWindow {
+                params["strict"] = "true"
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "tmux_list_panes", params: params), socketPath: targetSocket),
                resp.ok,
-               let ref = resp.data?.objectValue?["surface_ref"]?.stringValue {
-                let num = ref.replacingOccurrences(of: "surface:", with: "")
-                if parsed.bools.contains("-P") {
-                    print("%\(num)")
+               let dict = resp.data?.objectValue,
+               case .array(let items)? = dict["panes"] {
+                let tmpl = parsed.opts["-F"] ?? "#{pane_id}"
+                for item in items {
+                    if let pid = item.stringValue {
+                        print(formatTmux(tmpl, info: dict, paneOverride: pid))
+                    }
                 }
                 exit(0)
             }
             exit(1)
 
+        case "list-windows", "lsw":
+            if let resp = try? sendRequest(VmuxRequest(command: "tmux_info", params: params), socketPath: targetSocket),
+               resp.ok {
+                let tmpl = parsed.opts["-F"] ?? "#{window_name}"
+                print(formatTmux(tmpl, info: resp.data?.objectValue))
+                exit(0)
+            }
+            print("swarm-view")
+            exit(0)
+
+        case "has-session", "has":
+            params["session"] = parsed.opts["-t"] ?? ""
+            if let resp = try? sendRequest(VmuxRequest(command: "tmux_has_session", params: params), socketPath: targetSocket),
+               resp.ok {
+                exit(0)
+            }
+            exit(1)
+
+        case "new-session", "new":
+            if let name = parsed.opts["-s"], !name.isEmpty {
+                params["name"] = name
+            }
+            if let cwd = parsed.opts["-c"], !cwd.isEmpty {
+                params["cwd"] = cwd
+            }
+            if !parsed.pos.isEmpty {
+                let joined = parsed.pos.joined(separator: " ")
+                params["command"] = (joined == "cat") ? "__vmux_tmux_hold__" : joined
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "new_workspace", params: params), socketPath: targetSocket),
+               resp.ok,
+               let dict = resp.data?.objectValue {
+                let sid = dict["surface_id"]?.stringValue ?? ""
+                let wsRef = dict["workspace_ref"]?.stringValue ?? "workspace:1"
+                let wsNum = wsRef.replacingOccurrences(of: "workspace:", with: "")
+                var paneStr = "%1"
+                if !sid.isEmpty,
+                   let infoResp = try? sendRequest(VmuxRequest(command: "tmux_info", params: ["surface_id": sid]), socketPath: targetSocket),
+                   let p = infoResp.data?.objectValue?["pane_id"]?.stringValue {
+                    paneStr = p
+                }
+                if parsed.bools.contains("-P") {
+                    let tmpl = parsed.opts["-F"] ?? "#{pane_id}"
+                    let out = tmpl
+                        .replacingOccurrences(of: "#{pane_id}", with: paneStr)
+                        .replacingOccurrences(of: "#{window_id}", with: "@\(wsNum)")
+                        .replacingOccurrences(of: "#{window_name}", with: parsed.opts["-n"] ?? "swarm-view")
+                        .replacingOccurrences(of: "#{session_name}", with: parsed.opts["-s"] ?? "claude-swarm")
+                    print(out)
+                }
+                exit(0)
+            }
+            exit(1)
+
+        case "split-window", "splitw":
+            params["direction"] = parsed.bools.contains("-v") ? "down" : "right"
+            if parsed.bools.contains("-d") {
+                params["select"] = "false"
+            }
+            if let cwd = parsed.opts["-c"], !cwd.isEmpty {
+                params["cwd"] = cwd
+            }
+            if !parsed.pos.isEmpty {
+                let joined = parsed.pos.joined(separator: " ")
+                params["command"] = (joined == "cat") ? "__vmux_tmux_hold__" : joined
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "split", params: params), socketPath: targetSocket),
+               resp.ok,
+               let dict = resp.data?.objectValue,
+               let ref = dict["surface_ref"]?.stringValue {
+                let num = ref.replacingOccurrences(of: "surface:", with: "")
+                if parsed.bools.contains("-P") {
+                    let tmpl = parsed.opts["-F"] ?? "#{pane_id}"
+                    print(tmpl.replacingOccurrences(of: "#{pane_id}", with: "%\(num)"))
+                }
+                exit(0)
+            }
+            fputs("vmux tmux shim split-window failed\n", stderr)
+            exit(1)
+
+        case "respawn-pane", "respawnp":
+            guard !parsed.pos.isEmpty else { exit(0) }
+            params["command"] = parsed.pos.joined(separator: " ")
+            if let cwd = parsed.opts["-c"], !cwd.isEmpty {
+                params["cwd"] = cwd
+            }
+            var forwardEnv: [String: String] = [:]
+            for (k, v) in ProcessInfo.processInfo.environment {
+                if k.hasPrefix("CLAUDE_") || k.hasPrefix("ANTHROPIC_") || k.hasPrefix("VMUX_") {
+                    forwardEnv[k] = v
+                }
+            }
+            if !forwardEnv.isEmpty,
+               let data = try? JSONSerialization.data(withJSONObject: forwardEnv),
+               let jsonStr = String(data: data, encoding: .utf8) {
+                params["env_json"] = jsonStr
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "tmux_respawn_pane", params: params), socketPath: targetSocket),
+               resp.ok {
+                exit(0)
+            }
+            fputs("vmux tmux shim respawn-pane failed\n", stderr)
+            exit(1)
+
+        case "select-pane", "selectp":
+            if let title = parsed.opts["-T"], !title.isEmpty {
+                params["title"] = title
+            } else {
+                params["focus"] = "true"
+            }
+            _ = try? sendRequest(VmuxRequest(command: "tmux_select_pane", params: params), socketPath: targetSocket)
+            exit(0)
+
         case "new-window", "neww":
             params["type"] = "terminal"
-            if !parsed.pos.isEmpty {
-                params["command"] = parsed.pos.joined(separator: " ")
+            if let cwd = parsed.opts["-c"], !cwd.isEmpty {
+                params["cwd"] = cwd
             }
-            if let resp = try? sendRequest(VmuxRequest(command: "new_surface", params: params), socketPath: VmuxDefaults.socketPath),
+            if !parsed.pos.isEmpty {
+                let joined = parsed.pos.joined(separator: " ")
+                params["command"] = (joined == "cat") ? "__vmux_tmux_hold__" : joined
+            }
+            if let resp = try? sendRequest(VmuxRequest(command: "new_surface", params: params), socketPath: targetSocket),
                resp.ok,
                let ref = resp.data?.objectValue?["surface_ref"]?.stringValue {
                 let num = ref.replacingOccurrences(of: "surface:", with: "")
                 if parsed.bools.contains("-P") {
-                    print("%\(num)")
+                    let tmpl = parsed.opts["-F"] ?? "#{pane_id}"
+                    print(tmpl.replacingOccurrences(of: "#{pane_id}", with: "%\(num)"))
                 }
                 exit(0)
             }
@@ -483,16 +700,16 @@ struct VmuxCLI {
             }
             if tokens == ["C-c"] {
                 params["key"] = "ctrl-c"
-                _ = try? sendRequest(VmuxRequest(command: "send_key", params: params), socketPath: VmuxDefaults.socketPath)
+                _ = try? sendRequest(VmuxRequest(command: "send_key", params: params), socketPath: targetSocket)
                 exit(0)
             }
             params["text"] = tokens.joined(separator: " ")
             params["newline"] = pressEnter ? "true" : "false"
-            _ = try? sendRequest(VmuxRequest(command: "send", params: params), socketPath: VmuxDefaults.socketPath)
+            _ = try? sendRequest(VmuxRequest(command: "send", params: params), socketPath: targetSocket)
             exit(0)
 
         case "capture-pane", "capturep":
-            if let resp = try? sendRequest(VmuxRequest(command: "read_screen", params: params), socketPath: VmuxDefaults.socketPath),
+            if let resp = try? sendRequest(VmuxRequest(command: "read_screen", params: params), socketPath: targetSocket),
                let txt = resp.data?.objectValue?["text"]?.stringValue {
                 print(txt)
                 exit(0)
@@ -500,13 +717,14 @@ struct VmuxCLI {
             exit(1)
 
         case "kill-pane", "killp":
-            _ = try? sendRequest(VmuxRequest(command: "close_surface", params: params), socketPath: VmuxDefaults.socketPath)
+            _ = try? sendRequest(VmuxRequest(command: "close_surface", params: params), socketPath: targetSocket)
             exit(0)
 
-        case "display-message":
-            if let surf = ProcessInfo.processInfo.environment[VmuxDefaults.surfaceEnvVar] {
-                print(surf)
-            }
+        case "select-layout", "selectl":
+            _ = try? sendRequest(VmuxRequest(command: "tmux_equalize", params: params), socketPath: targetSocket)
+            exit(0)
+
+        case "resize-pane", "resizep", "set-option", "set", "set-window-option", "setw", "switch-client", "attach-session", "attach":
             exit(0)
 
         default:

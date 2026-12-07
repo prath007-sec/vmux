@@ -5,6 +5,7 @@ public enum VmuxDefaults {
     public static let workspaceEnvVar = "VMUX_WORKSPACE_ID"
     public static let paneEnvVar = "VMUX_PANE_ID"
     public static let surfaceEnvVar = "VMUX_SURFACE_ID"
+    public static let surfaceNumEnvVar = "VMUX_SURFACE_NUM"
 
     public static var socketPath: String {
         if let env = ProcessInfo.processInfo.environment[socketEnvVar], !env.isEmpty {

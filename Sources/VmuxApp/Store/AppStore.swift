@@ -203,6 +203,7 @@ final class AppStore {
             _ = createWorkspace(customName: nil, cwd: NSHomeDirectory(), select: true)
         }
         reloadConfiguration()
+        _ = installHooksAndSkill()
         refreshRunningApps()
         startTelemetryLoop()
         startFocusTimerLoop()
@@ -527,12 +528,18 @@ final class AppStore {
         direction: SplitDirection,
         kind: SurfaceKind = .terminal,
         url: String? = nil,
-        command: String? = nil
+        command: String? = nil,
+        cwdOverride: String? = nil,
+        select: Bool = true
     ) -> SurfaceModel? {
         guard let ws = workspaces.first(where: { $0.id == workspaceID }) else { return nil }
         let baseCWD: String
-        if let targetPG = paneGroups[targetPaneID],
-           let activeSurf = surfaces[targetPG.selectedSurfaceID] {
+        if let override = cwdOverride?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !override.isEmpty,
+           FileManager.default.fileExists(atPath: override) {
+            baseCWD = override
+        } else if let targetPG = paneGroups[targetPaneID],
+                  let activeSurf = surfaces[targetPG.selectedSurfaceID] {
             baseCWD = activeSurf.cwd
         } else {
             baseCWD = NSHomeDirectory()
@@ -566,12 +573,14 @@ final class AppStore {
 
         ws.zoomedPaneID = nil
         ws.root = ws.root.splitting(targetPaneID: targetPaneID, newPaneID: newPane.id, direction: direction)
-        ws.focusedPaneID = newPane.id
-        selectedWorkspaceID = ws.id
-        recordFocusHistory(workspaceID: ws.id, paneID: newPane.id, surfaceID: newSurface.id)
+        if select {
+            ws.focusedPaneID = newPane.id
+            selectedWorkspaceID = ws.id
+            recordFocusHistory(workspaceID: ws.id, paneID: newPane.id, surfaceID: newSurface.id)
 
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
-            self?.focusNativeView(forSurfaceID: newSurface.id)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.06) { [weak self] in
+                self?.focusNativeView(forSurfaceID: newSurface.id)
+            }
         }
         return newSurface
     }
@@ -1805,11 +1814,50 @@ final class AppStore {
             }
         }
         if !installed.isEmpty {
+            _ = upsertClaudeInstructionsSection()
             let summary = installed.joined(separator: ", ")
             recordEvent("hooks.setup", detail: "Installed vmux-subagents skills: \(summary)")
             return summary
         }
+        _ = upsertClaudeInstructionsSection()
         return lastError ?? "Failed to install vmux-subagents skill"
+    }
+
+    private func upsertClaudeInstructionsSection() -> Bool {
+        let claudeDir = URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".claude", isDirectory: true)
+        let claudeMDURL = claudeDir.appendingPathComponent("CLAUDE.md")
+        let startMarker = "<!-- vmux:start -->"
+        let endMarker = "<!-- vmux:end -->"
+        let section = """
+        \(startMarker)
+        ## Running Inside `vmux` (`TERM_PROGRAM=vmux`)
+
+        When running inside `vmux` and the user asks to open, create, or run subagents, teammates, or parallel agents in separate panes or windows:
+        - Prefer **visible split-pane Agent Teams** (`TeamCreate` + `Agent` with `team_name` and `name`) over silent in-process subagents whenever `TeamCreate` is available so each teammate opens in its own live `vmux` split pane.
+        - Otherwise (if `TeamCreate` is unavailable or the user asks for standalone CLI panes), run `vmux spawn-agent <role> --direction right` (or `--direction down|tab|workspace`) via Bash.
+        \(endMarker)
+        """
+        do {
+            try FileManager.default.createDirectory(at: claudeDir, withIntermediateDirectories: true)
+            let existing = (try? String(contentsOf: claudeMDURL, encoding: .utf8)) ?? ""
+            let updated: String
+            if let sRange = existing.range(of: startMarker),
+               let eRange = existing.range(of: endMarker, range: sRange.upperBound..<existing.endIndex) {
+                var copy = existing
+                copy.replaceSubrange(sRange.lowerBound..<eRange.upperBound, with: section)
+                updated = copy
+            } else if existing.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                updated = section + "\n"
+            } else {
+                updated = existing.trimmingCharacters(in: .whitespacesAndNewlines) + "\n\n" + section + "\n"
+            }
+            if updated != existing {
+                try updated.write(to: claudeMDURL, atomically: true, encoding: .utf8)
+            }
+            return true
+        } catch {
+            return false
+        }
     }
 
     // MARK: - Focus History (<- and -> in Sidebar Header)
@@ -2272,6 +2320,7 @@ final class AppStore {
     ) {
         let controller = TerminalPaneController(
             surfaceID: surface.id,
+            surfaceShortNumber: surface.shortNumber,
             paneID: paneID,
             workspaceID: workspaceID,
             initialCWD: surface.cwd,
@@ -3307,19 +3356,23 @@ final class AppStore {
             let dir: SplitDirection = (dirStr == "down" || dirStr == "vertical") ? .vertical : .horizontal
             let kind: SurfaceKind = (request.params["type"] == "browser") ? .browser : .terminal
             let targetPaneID = resolvePaneID(from: request.params, in: ws)
+            let shouldSelect = request.params["select"] != "false"
             guard let surf = splitPane(
                 workspaceID: ws.id,
                 targetPaneID: targetPaneID,
                 direction: dir,
                 kind: kind,
                 url: request.params["url"],
-                command: request.params["command"]
+                command: request.params["command"],
+                cwdOverride: request.params["cwd"],
+                select: shouldSelect
             ) else {
                 return .failure(id: request.id, error: "Failed to split pane")
             }
+            let newPaneID = findPaneID(forSurfaceID: surf.id, in: ws.id) ?? ws.focusedPaneID
             return .success(id: request.id, data: .object([
                 "workspace_id": .string(ws.id.uuidString),
-                "pane_id": .string(ws.focusedPaneID.uuidString),
+                "pane_id": .string(newPaneID.uuidString),
                 "surface_id": .string(surf.id.uuidString),
                 "surface_ref": .string("surface:\(surf.shortNumber)"),
                 "kind": .string(surf.kind.rawValue)
@@ -3868,6 +3921,114 @@ final class AppStore {
                 "default_agent": .string(agentCommand)
             ]))
 
+        case "tmux_info":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let ownerWS = findWorkspaceID(forSurfaceID: sid).flatMap { wid in workspaces.first(where: { $0.id == wid }) } ?? ws
+            let shortNum = surfaces[sid]?.shortNumber ?? 1
+            return .success(id: request.id, data: .object([
+                "pane_id": .string("%\(shortNum)"),
+                "window_id": .string("@\(ownerWS.shortNumber)"),
+                "window_name": .string(workspaceDisplayTitle(ownerWS)),
+                "session_name": .string("vmux")
+            ]))
+
+        case "tmux_list_panes":
+            let strict = request.params["strict"] == "true"
+            guard let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: !strict) else {
+                return .failure(id: request.id, error: "Window not found")
+            }
+            let paneNums: [JSONValue] = ws.paneIDs.compactMap { pid in
+                guard let pg = paneGroups[pid], let surf = surfaces[pg.selectedSurfaceID] else { return nil }
+                return .string("%\(surf.shortNumber)")
+            }
+            return .success(id: request.id, data: .object([
+                "window_id": .string("@\(ws.shortNumber)"),
+                "window_name": .string(workspaceDisplayTitle(ws)),
+                "session_name": .string("vmux"),
+                "panes": .array(paneNums)
+            ]))
+
+        case "tmux_has_session":
+            let target = (request.params["session"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.isEmpty || target == "vmux" || target == "current" {
+                return .success(id: request.id, data: .object(["exists": .bool(true)]))
+            }
+            if resolveWorkspace(from: ["workspace": target], allowFallbackToSelected: false) != nil {
+                return .success(id: request.id, data: .object(["exists": .bool(true)]))
+            }
+            return .failure(id: request.id, error: "Session not found: \(target)")
+
+        case "tmux_respawn_pane":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let cmd = request.params["command"], !cmd.isEmpty else {
+                return .failure(id: request.id, error: "Missing surface or command")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let ownerWSID = findWorkspaceID(forSurfaceID: sid) ?? ws.id
+            let ownerPaneID = findPaneID(forSurfaceID: sid, in: ownerWSID) ?? ws.focusedPaneID
+            var extraEnv: [String: String] = [:]
+            if let envJSON = request.params["env_json"],
+               let data = envJSON.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+                extraEnv = decoded
+            }
+            guard let controller = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target terminal controller not found")
+            }
+            controller.respawn(cwd: request.params["cwd"], command: cmd, extraEnv: extraEnv)
+            surfaces[sid]?.isProcessRunning = true
+            surfaces[sid]?.lastAgentProvider = "claude"
+            let roleTitle = surfaces[sid]?.customTitle ?? "teammate"
+            if let idx = agentRuns.firstIndex(where: { $0.surfaceID == sid }) {
+                agentRuns[idx].status = "running"
+            } else {
+                agentRuns.insert(AgentRunItem(
+                    id: UUID(),
+                    role: roleTitle,
+                    cli: "claude",
+                    workspaceID: ownerWSID,
+                    paneID: ownerPaneID,
+                    surfaceID: sid,
+                    status: "running",
+                    startedAt: Date()
+                ), at: 0)
+            }
+            recordEvent("agent.spawn", detail: "\(roleTitle) (claude-teams)", workspaceID: ownerWSID)
+            savePersistedState()
+            return .success(id: request.id, data: .object([
+                "surface_ref": .string("surface:\(surfaces[sid]?.shortNumber ?? 1)")
+            ]))
+
+        case "tmux_select_pane":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            if let title = request.params["title"], !title.isEmpty {
+                surfaces[sid]?.customTitle = title
+                if let idx = agentRuns.firstIndex(where: { $0.surfaceID == sid }) {
+                    agentRuns[idx].role = title
+                }
+            }
+            if request.params["focus"] == "true",
+               let ownerWSID = findWorkspaceID(forSurfaceID: sid),
+               let ownerPaneID = findPaneID(forSurfaceID: sid, in: ownerWSID) {
+                selectSurface(sid, in: ownerPaneID, workspaceID: ownerWSID)
+            }
+            return .success(id: request.id)
+
+        case "tmux_equalize":
+            if let ws = resolveWorkspace(from: request.params) {
+                ws.root = ws.root.equalizingRatios()
+                savePersistedState()
+            } else {
+                equalizeFocusedSplits()
+            }
+            return .success(id: request.id)
+
         default:
             return .failure(id: request.id, error: "Unknown command: \(request.command)")
         }
@@ -3891,6 +4052,19 @@ final class AppStore {
                 return byName
             }
         }
+        if let surfRaw = params["surface"] ?? params["surface_id"], !surfRaw.isEmpty {
+            var matchedSurfID: UUID?
+            if let uuid = UUID(uuidString: surfRaw) {
+                matchedSurfID = uuid
+            } else if surfRaw.hasPrefix("surface:"), let num = Int(surfRaw.dropFirst("surface:".count)) {
+                matchedSurfID = surfaces.values.first(where: { $0.shortNumber == num })?.id
+            }
+            if let sid = matchedSurfID,
+               let wsID = findWorkspaceID(forSurfaceID: sid),
+               let ws = workspaces.first(where: { $0.id == wsID }) {
+                return ws
+            }
+        }
         return allowFallbackToSelected ? selectedWorkspace : nil
     }
 
@@ -3903,6 +4077,18 @@ final class AppStore {
             if raw.hasPrefix("pane:"), let num = Int(raw.dropFirst("pane:".count)),
                let match = workspace.paneIDs.first(where: { paneGroups[$0]?.shortNumber == num }) {
                 return match
+            }
+        }
+        if let surfRaw = params["surface"] ?? params["surface_id"], !surfRaw.isEmpty {
+            var matchedSurfID: UUID?
+            if let uuid = UUID(uuidString: surfRaw) {
+                matchedSurfID = uuid
+            } else if surfRaw.hasPrefix("surface:"), let num = Int(surfRaw.dropFirst("surface:".count)) {
+                matchedSurfID = surfaces.values.first(where: { $0.shortNumber == num })?.id
+            }
+            if let sid = matchedSurfID,
+               let pid = findPaneID(forSurfaceID: sid, in: workspace.id) {
+                return pid
             }
         }
         return workspace.focusedPaneID
