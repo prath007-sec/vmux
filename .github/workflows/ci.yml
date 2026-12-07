@@ -2,8 +2,14 @@ name: CI
 
 on:
   push:
-    branches: [main, foundations]
+    branches: [main]
   pull_request:
+
+# A newer push to the same branch or pull request replaces the run in progress, so runs
+# do not pile up waiting for a macOS runner.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   build-and-test:
