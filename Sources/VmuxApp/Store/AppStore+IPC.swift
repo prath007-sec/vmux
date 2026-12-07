@@ -185,6 +185,15 @@ extension AppStore {
                 "available": .array(VmuxThemePreset.allCases.map { .string($0.rawValue) })
             ]))
 
+        case "setup":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let line = runWorkspaceSetup(in: ws) else {
+                return .failure(id: request.id, error: "No setup or run command in this project's vmux.json")
+            }
+            return .success(id: request.id, data: .object(["ran": .string(line)]))
+
         case "inspector":
             // Shows a tab of the right sidebar, or hides the sidebar.
             let wanted = (request.params["tab"] ?? "").lowercased()
