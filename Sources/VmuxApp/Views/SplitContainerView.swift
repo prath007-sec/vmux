@@ -229,7 +229,8 @@ struct PaneGroupView: View {
                                 workspace: workspace,
                                 paneGroup: paneGroup,
                                 surface: surface,
-                                isSelected: paneGroup.selectedSurfaceID == surfaceID
+                                isSelected: paneGroup.selectedSurfaceID == surfaceID,
+                                isPaneFocused: isPaneFocused
                             )
                         }
                     }
@@ -292,6 +293,7 @@ private struct SurfaceTabChip: View {
     let paneGroup: PaneGroupModel
     let surface: SurfaceModel
     let isSelected: Bool
+    var isPaneFocused: Bool = true
 
     private var isHovering: Bool {
         store.hoveredSurfaceID == surface.id
@@ -331,7 +333,8 @@ private struct SurfaceTabChip: View {
                     .foregroundStyle(VmuxTheme.textPrimary)
                     .frame(minWidth: 40, maxWidth: 140)
                 } else {
-                    if let agent = surface.agentState {
+                    // An idle agent needs no light; the mark in front already says it is there.
+                    if let agent = surface.agentState, agent != .idle {
                         AgentStateDot(state: agent)
                     }
                     Text(surface.displayTitle)
@@ -390,6 +393,15 @@ private struct SurfaceTabChip: View {
                 Rectangle()
                     .fill(VmuxTheme.divider)
                     .frame(width: 1)
+            }
+        }
+        .overlay(alignment: .top) {
+            // The tab in front is underlined along its top edge: in blue where the keyboard
+            // is, in grey in the other panes.
+            if isSelected && !hideCollapsedChip {
+                Rectangle()
+                    .fill(isPaneFocused ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.ink.opacity(0.22))
+                    .frame(height: 2)
             }
         }
         .opacity(isBeingDragged ? 0 : 1)
