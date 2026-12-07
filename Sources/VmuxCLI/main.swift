@@ -171,6 +171,37 @@ struct VmuxCLI {
                 if params["value"] == nil, positionals.count >= 3 {
                     params["value"] = positionals.dropFirst(2).joined(separator: " ")
                 }
+            case "wait":
+                command = "browser_wait"
+                if flags["load"] != nil { params["load"] = "true" }
+            case "text", "get-text":
+                command = "browser_text"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "html":
+                command = "browser_html"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "press":
+                command = "browser_press"
+                if params["key"] == nil, positionals.count >= 2 { params["key"] = positionals[1] }
+            case "select":
+                command = "browser_select"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+                if params["value"] == nil, positionals.count >= 3 { params["value"] = positionals.dropFirst(2).joined(separator: " ") }
+            case "check", "uncheck":
+                command = "browser_check"
+                params["checked"] = action == "check" ? "true" : "false"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "hover":
+                command = "browser_hover"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "scroll":
+                command = "browser_scroll"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "title":
+                command = "browser_title"
+            case "dialog":
+                command = "browser_dialog"
+                if params["action"] == nil, positionals.count >= 2 { params["action"] = positionals[1] }
             case "console":
                 command = "browser_console"
             case "network":
@@ -285,7 +316,7 @@ struct VmuxCLI {
                     let v = String(key[key.index(after: eq)...])
                     flags[k] = v
                     flags[k.replacingOccurrences(of: "-", with: "_")] = v
-                } else if key == "json" || key == "follow" {
+                } else if key == "json" || key == "follow" || key == "load" {
                     flags[key] = "true"
                 } else if i + 1 < args.count && !args[i + 1].hasPrefix("--") {
                     flags[key] = args[i + 1]
@@ -483,6 +514,10 @@ struct VmuxCLI {
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events
+          vmux browser wait --selector <css|@ref> | --gone <css> | --text <t> | --url-contains <s> | --load [--timeout ms]
+          vmux browser text|html [target] | title | press <key> | select <target> <value>
+          vmux browser check|uncheck|hover|scroll <target> | dialog accept|dismiss|status [--text t]
+          vmux browser open <url> --profile <name>
           vmux events --follow [--names agent,surface] [--after-seq N]
           vmux capabilities
           vmux set-status <key> <value> | clear-status [key]

@@ -189,6 +189,7 @@ extension AppStore {
                     surf.lastAgentProvider = ps.lastAgentProvider
                     surf.lastAgentSessionID = ps.lastAgentSessionID
                     surf.autoResumeCommand = ps.autoResumeCommand
+                    surf.browserProfile = ps.browserProfile
                     let surface = surf
                     surfaces[surface.id] = surface
                     builtSurfaceIDs.append(surface.id)

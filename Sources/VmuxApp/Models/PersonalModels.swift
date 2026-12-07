@@ -98,6 +98,7 @@ struct PersistedSurface: Codable, Equatable, Sendable {
     var autoResumeCommand: String? = nil
     /// Whether an agent was open in the pane when this was saved; decides if it is resumed.
     var agentActiveAtSave: Bool? = nil
+    var browserProfile: String? = nil
 }
 
 extension PersistedSurface {
@@ -114,7 +115,8 @@ extension PersistedSurface {
             lastAgentSessionID: s.lastAgentSessionID,
             autoResumeCommand: s.autoResumeCommand,
             // Only known for agents that report through hooks (those have a session ID).
-            agentActiveAtSave: s.lastAgentSessionID == nil ? nil : (s.agentState != nil)
+            agentActiveAtSave: s.lastAgentSessionID == nil ? nil : (s.agentState != nil),
+            browserProfile: s.browserProfile
         )
     }
 }

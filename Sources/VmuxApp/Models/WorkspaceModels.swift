@@ -45,6 +45,8 @@ final class SurfaceModel: Identifiable {
     var lastOutputLine: String = ""
     var urlString: String
     var pageTitle: String?
+    /// Browser panes only: the named profile whose cookies and storage the pane uses.
+    var browserProfile: String? = nil
     var needsAttention: Bool = false
     var attentionReason: String?
     var childPID: pid_t?

@@ -639,11 +639,15 @@ extension AppStore {
                   let url = request.params["url"], !url.isEmpty else {
                 return .failure(id: request.id, error: "Missing url")
             }
+            let wantedProfile = request.params["profile"].flatMap { BrowserProfile.isDefault($0) ? nil : $0 }
             if let existingID = findFirstBrowserSurface(in: ws),
-               let browser = browserControllers[existingID] {
+               let browser = browserControllers[existingID],
+               request.params["profile"] == nil || browser.profile == wantedProfile {
                 browser.navigate(to: url)
                 return .success(id: request.id, data: .object(["surface_id": .string(existingID.uuidString), "url": .string(url)]))
             }
+            nextBrowserProfile = wantedProfile
+            defer { nextBrowserProfile = nil }
             guard let newSurf = splitPane(
                 workspaceID: ws.id,
                 targetPaneID: ws.focusedPaneID,
@@ -654,6 +658,15 @@ extension AppStore {
                 return .failure(id: request.id, error: "Failed to open browser surface")
             }
             return .success(id: request.id, data: .object(["surface_id": .string(newSurf.id.uuidString), "url": .string(url)]))
+
+        case "browser_wait", "browser_text", "browser_html", "browser_press", "browser_select", "browser_check",
+             "browser_hover", "browser_scroll", "browser_title", "browser_dialog":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            return await handleBrowserAutomation(request, browser: browser)
 
         case "browser_reload":
             guard let ws = resolveWorkspace(from: request.params),
@@ -712,6 +725,9 @@ extension AppStore {
             }
             do {
                 let res = try await browser.clickElement(target)
+                if let failure = Self.browserElementFailure(res) {
+                    return .failure(id: request.id, error: failure, code: "not_found")
+                }
                 return .success(id: request.id, data: .object(["status": .string(res)]))
             } catch {
                 return .failure(id: request.id, error: error.localizedDescription)
@@ -727,6 +743,9 @@ extension AppStore {
             let value = request.params["value"] ?? ""
             do {
                 let res = try await browser.fillElement(target, value: value)
+                if let failure = Self.browserElementFailure(res) {
+                    return .failure(id: request.id, error: failure, code: "not_found")
+                }
                 return .success(id: request.id, data: .object(["status": .string(res)]))
             } catch {
                 return .failure(id: request.id, error: error.localizedDescription)
@@ -1131,5 +1150,133 @@ extension AppStore {
             return candidate
         }
         return findFirstBrowserSurface(in: workspace)
+    }
+
+    /// Turns a script's failure token (`STALE_REF:@e5`, `NOT_FOUND:#x`, ...) into an error
+    /// message; nil when the script succeeded.
+    static func browserElementFailure(_ result: String) -> String? {
+        for failure in ["STALE_REF:", "NOT_FOUND:", "NOT_A_SELECT:", "NO_SUCH_OPTION:", "NOT_CHECKABLE:"] where result.hasPrefix(failure) {
+            let hint = failure == "STALE_REF:" ? " (the page changed; take a new snapshot)" : ""
+            return "Element not found or unusable: \(result)\(hint)"
+        }
+        return nil
+    }
+
+    /// The automation commands that act on one browser pane.
+    private func handleBrowserAutomation(_ request: VmuxRequest, browser: BrowserPaneController) async -> VmuxResponse {
+        let p = request.params
+        let target = p["target"].flatMap { $0.isEmpty ? nil : $0 }
+
+        /// Scripts answer `KIND:detail`; a failure kind becomes an error reply.
+        func reply(_ script: String) async -> VmuxResponse {
+            do {
+                let result = try await browser.evaluateJavaScript(script)
+                if let failure = Self.browserElementFailure(result) {
+                    return .failure(id: request.id, error: failure, code: "not_found")
+                }
+                return .success(id: request.id, data: .object(["status": .string(result)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+        }
+
+        switch request.command {
+        case "browser_wait":
+            guard let condition = BrowserScripts.WaitCondition(params: p) else {
+                return .failure(id: request.id, error: "Missing condition: give selector, gone, text, url_contains or load")
+            }
+            let millis = Double(p["timeout"] ?? "") ?? 10_000
+            let timeout = min(max(millis, 0), 120_000) / 1000
+            let started = Date()
+            let met = await browser.wait(for: condition, timeout: timeout)
+            let waited = Int(Date().timeIntervalSince(started) * 1000)
+            guard met else {
+                return .failure(id: request.id, error: "Timed out after \(waited) ms waiting for the condition", code: "timeout")
+            }
+            return .success(id: request.id, data: .object(["waited_ms": .int(waited), "url": .string(browser.currentURL)]))
+
+        case "browser_text":
+            do {
+                let raw = try await browser.evaluateJavaScript(BrowserScripts.text(target))
+                if target != nil, !raw.hasPrefix("TEXT:") {
+                    return .failure(id: request.id, error: "Element not found: \(raw)", code: "not_found")
+                }
+                let text = target == nil ? raw : String(raw.dropFirst("TEXT:".count))
+                return .success(id: request.id, data: .object(["text": .string(String(text.prefix(200_000)))]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_html":
+            do {
+                let raw = try await browser.evaluateJavaScript(BrowserScripts.html(target))
+                if target != nil, !raw.hasPrefix("HTML:") {
+                    return .failure(id: request.id, error: "Element not found: \(raw)", code: "not_found")
+                }
+                let html = target == nil ? raw : String(raw.dropFirst("HTML:".count))
+                return .success(id: request.id, data: .object(["html": .string(String(html.prefix(1_000_000)))]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_press":
+            guard let key = p["key"], !key.isEmpty else {
+                return .failure(id: request.id, error: "Missing key")
+            }
+            return await reply(BrowserScripts.press(key, target: target))
+
+        case "browser_select":
+            guard let target, let value = p["value"] else {
+                return .failure(id: request.id, error: "Missing target or value")
+            }
+            return await reply(BrowserScripts.select(target, value: value))
+
+        case "browser_check":
+            guard let target else {
+                return .failure(id: request.id, error: "Missing target")
+            }
+            return await reply(BrowserScripts.setChecked(target, p["checked"] != "false"))
+
+        case "browser_hover":
+            guard let target else {
+                return .failure(id: request.id, error: "Missing target")
+            }
+            return await reply(BrowserScripts.hover(target))
+
+        case "browser_scroll":
+            return await reply(BrowserScripts.scroll(target, dy: Int(p["dy"] ?? "") ?? 600))
+
+        case "browser_title":
+            return .success(id: request.id, data: .object([
+                "title": .string(browser.webView.title ?? browser.pageTitle),
+                "url": .string(browser.webView.url?.absoluteString ?? browser.currentURL),
+                "loading": .bool(browser.isLoading),
+                "profile": .string(browser.profile ?? "default")
+            ]))
+
+        case "browser_dialog":
+            // `accept` / `dismiss` queue an answer for the next dialog; with no action this
+            // reports the last dialog the page raised.
+            switch p["action"] ?? "status" {
+            case "accept":
+                browser.queuedDialogAnswers.append(.init(accept: true, text: p["text"]))
+            case "dismiss":
+                browser.queuedDialogAnswers.append(.init(accept: false, text: nil))
+            case "clear":
+                browser.queuedDialogAnswers.removeAll()
+            case "status":
+                break
+            default:
+                return .failure(id: request.id, error: "Invalid action: use accept, dismiss, clear or status")
+            }
+            var data: [String: JSONValue] = ["queued_answers": .int(browser.queuedDialogAnswers.count)]
+            if let last = browser.lastDialog {
+                data["last"] = .object(["kind": .string(last.kind), "message": .string(last.message), "answer": .string(last.answer)])
+            }
+            return .success(id: request.id, data: .object(data))
+
+        default:
+            return .failure(id: request.id, error: "Unknown command: \(request.command)", code: "unknown_method")
+        }
     }
 }

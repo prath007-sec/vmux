@@ -172,6 +172,8 @@ final class AppStore {
 
     @ObservationIgnored
     var lastPersistenceSaveDate: Date = .distantPast
+    /// Profile for the next browser pane to be created; consumed when it is.
+    @ObservationIgnored var nextBrowserProfile: String? = nil
     @ObservationIgnored let stateWriter = StateFileWriter()
     @ObservationIgnored let scrollbackStore = ScrollbackStore(directory: VmuxPaths.scrollbackDirectory)
 
@@ -2418,7 +2420,22 @@ final class AppStore {
     }
 
     func createBrowserController(for surface: SurfaceModel, paneID: UUID, workspaceID: UUID) {
-        let controller = BrowserPaneController(surfaceID: surface.id, paneID: paneID, initialURL: surface.urlString)
+        if let pending = nextBrowserProfile {
+            surface.browserProfile = BrowserProfile.isDefault(pending) ? nil : pending
+            nextBrowserProfile = nil
+        }
+        let controller = BrowserPaneController(
+            surfaceID: surface.id, paneID: paneID, initialURL: surface.urlString, profile: surface.browserProfile
+        )
+        controller.onOpenInNewTab = { [weak self] url in
+            guard let self else { return }
+            // A page that opens a window gets a new tab beside it, in the same profile.
+            let wsID = self.findWorkspaceID(forSurfaceID: surface.id) ?? workspaceID
+            let targetPane = self.findPaneID(forSurfaceID: surface.id, in: wsID) ?? paneID
+            self.nextBrowserProfile = surface.browserProfile
+            _ = self.addSurface(in: wsID, paneID: targetPane, kind: .browser, url: url)
+            self.nextBrowserProfile = nil
+        }
         controller.onMetadataChange = { [weak self] url, title in
             self?.surfaces[surface.id]?.urlString = url
             self?.surfaces[surface.id]?.pageTitle = title
