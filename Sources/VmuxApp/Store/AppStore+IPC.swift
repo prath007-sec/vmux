@@ -60,6 +60,60 @@ extension AppStore {
             }
             return .success(id: request.id)
 
+        case "find":
+            // Searches the focused pane, as the find bar does, and reports where it landed.
+            if request.params["close"] == "true" {
+                closeFindBar()
+                return .success(id: request.id)
+            }
+            let previous = findQuery
+            if let query = request.params["query"] { findQuery = query }
+            guard !findQuery.trimmingCharacters(in: .whitespaces).isEmpty else {
+                return .failure(id: request.id, error: "Missing query")
+            }
+            let isNewSearch = !showFindBar || findQuery != previous
+            showFindBar = true
+            runFindSearch(forward: request.params["direction"] != "previous", resetIndex: isNewSearch)
+            return .success(id: request.id, data: .object([
+                "query": .string(findQuery), "matches": .int(findMatchCount), "current": .int(findCurrentIndex)
+            ]))
+
+        case "move_workspace":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let from = workspaces.firstIndex(where: { $0.id == ws.id }) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let to = request.params["to"],
+                  let index = WorkspaceOrder.targetIndex(for: to, current: from, count: workspaces.count) else {
+                return .failure(id: request.id, error: "Missing or invalid 'to': a position, first, last, up or down")
+            }
+            moveWorkspace(ws.id, toIndex: index)
+            return .success(id: request.id, data: .object(["index": .int(index + 1)]))
+
+        case "set_group":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            setWorkspaceGroup(ws.id, name: request.params["name"])
+            return .success(id: request.id, data: .object(["group": ws.groupName.map { .string($0) } ?? .null]))
+
+        case "list_shortcuts":
+            let conflicts = ShortcutResolver.conflicts(defaults: ShortcutCatalog.defaults, overrides: shortcutOverrides)
+            let entries: [JSONValue] = ShortcutCatalog.all.map { entry in
+                let current = ShortcutResolver.resolve(id: entry.id, defaultText: entry.defaultText, overrides: shortcutOverrides)
+                return .object([
+                    "id": .string(entry.id),
+                    "title": .string(entry.title),
+                    "default": .string(entry.defaultText),
+                    "shortcut": current.map { .string($0.text) } ?? .null,
+                    "conflict": .bool(current.map { conflicts[$0.text] != nil } ?? false)
+                ])
+            }
+            return .success(id: request.id, data: .object([
+                "shortcuts": .array(entries),
+                "unknown_ids": .array(ShortcutResolver.unknownIDs(defaults: ShortcutCatalog.defaults, overrides: shortcutOverrides).map { .string($0) })
+            ]))
+
         case "capabilities":
             return .success(id: request.id, data: .object([
                 "protocols": .array([.int(1), .int(2)]),

@@ -244,6 +244,20 @@ struct VmuxCLI {
             command = "list_events"
         case "capabilities":
             command = "capabilities"
+        case "shortcuts":
+            command = "list_shortcuts"
+        case "find":
+            command = "find"
+            if params["query"] == nil, !positionals.isEmpty { params["query"] = positionals.joined(separator: " ") }
+            if flags["previous"] != nil { params["direction"] = "previous" }
+            if flags["close"] != nil { params["close"] = "true" }
+        case "move-workspace":
+            command = "move_workspace"
+            if params["to"] == nil, let to = positionals.first { params["to"] = to }
+        case "group":
+            command = "set_group"
+            if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
+            if flags["clear"] != nil { params["name"] = "" }
         case "set-status":
             command = "set_status"
             if positionals.count >= 1 { params["key"] = positionals[0] }
@@ -316,7 +330,7 @@ struct VmuxCLI {
                     let v = String(key[key.index(after: eq)...])
                     flags[k] = v
                     flags[k.replacingOccurrences(of: "-", with: "_")] = v
-                } else if key == "json" || key == "follow" || key == "load" {
+                } else if key == "json" || key == "follow" || key == "load" || key == "clear" || key == "previous" || key == "close" {
                     flags[key] = "true"
                 } else if i + 1 < args.count && !args[i + 1].hasPrefix("--") {
                     flags[key] = args[i + 1]
@@ -519,7 +533,10 @@ struct VmuxCLI {
           vmux browser check|uncheck|hover|scroll <target> | dialog accept|dismiss|status [--text t]
           vmux browser open <url> --profile <name>
           vmux events --follow [--names agent,surface] [--after-seq N]
-          vmux capabilities
+          vmux capabilities | shortcuts
+          vmux find <text> [--previous] | find --close
+          vmux move-workspace <position|first|last|up|down> [--workspace ref]
+          vmux group <name> | --clear [--workspace ref]
           vmux set-status <key> <value> | clear-status [key]
           vmux set-progress <0..1> [--label text] | clear-progress
           vmux log <message> [--level info|warn|error]

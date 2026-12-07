@@ -17,6 +17,9 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var notificationCommand: String?
     /// "sameUser" (default) or "descendants": who may use the control socket.
     var socketAccess: String?
+    /// Menu shortcuts by action id, e.g. {"new-terminal-tab": "cmd+shift+t", "toggle-sidebar": ""}.
+    /// An empty value removes the shortcut. `vmux shortcuts` lists the ids.
+    var shortcuts: [String: String]?
     var defaultBrowserURL: String?
     var defaultSSHTransport: String?
     var commands: [VmuxProjectCommand]?

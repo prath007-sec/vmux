@@ -87,6 +87,8 @@ final class AppStore {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
     }
     var notificationCommand: String = ""
+    /// Shortcut overrides from the config file, by action id.
+    var shortcutOverrides: [String: String] = [:]
     var defaultBrowserURL: String = "https://www.google.com"
     var defaultSSHTransport: String = "ssh"
     var browserBookmarks: [BrowserBookmarkItem] = []
@@ -808,6 +810,9 @@ final class AppStore {
 
     func closeFindBar() {
         showFindBar = false
+        if let surf = focusedSurface, let term = terminalControllers[surf.id] {
+            term.terminalView.clearSearch()
+        }
         findMatchCount = 0
         findPreviewLine = ""
         if let sid = focusedSurface?.id {
@@ -836,24 +841,45 @@ final class AppStore {
             return
         }
         guard let term = terminalControllers[surf.id] else { return }
-        let lines = term.readScreenText(maxLines: 500)
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map(String.init)
-        let matching = lines.filter { $0.range(of: q, options: .caseInsensitive) != nil }
-        findMatchCount = matching.count
-        guard !matching.isEmpty else {
+        // Search the terminal itself, scrollback included: every match is highlighted and
+        // the view scrolls to the one selected.
+        let view = term.terminalView
+        view.highlightsAllSearchMatches = true
+        if resetIndex {
+            view.clearSearch()
+        }
+        // A new search starts from the most recent output and works backwards.
+        let found = (forward && !resetIndex) ? view.findNext(q) : view.findPrevious(q)
+        guard found else {
+            findMatchCount = 0
             findCurrentIndex = 0
-            findPreviewLine = "No matches in recent buffer"
+            findPreviewLine = "No matches"
             return
         }
-        if resetIndex {
-            findCurrentIndex = matching.count
-        } else {
-            let zeroBased = max(findCurrentIndex - 1, 0)
-            let nextZero = (zeroBased + (forward ? 1 : -1) + matching.count) % matching.count
-            findCurrentIndex = nextZero + 1
-        }
-        findPreviewLine = matching[max(findCurrentIndex - 1, 0)].trimmingCharacters(in: .whitespaces)
+        let summary = view.searchMatchSummary(q)
+        findMatchCount = summary.total
+        findCurrentIndex = summary.index
+        findPreviewLine = ""
+    }
+
+    // MARK: - Workspace order and groups
+
+    /// Moves a workspace to `index` in the sidebar order (clamped to the list).
+    @discardableResult
+    func moveWorkspace(_ id: UUID, toIndex index: Int) -> Bool {
+        guard let from = workspaces.firstIndex(where: { $0.id == id }) else { return false }
+        let target = WorkspaceOrder.clamped(index, count: workspaces.count)
+        guard target != from else { return true }
+        let ws = workspaces.remove(at: from)
+        workspaces.insert(ws, at: target)
+        VmuxEventBus.shared.publish("workspace.reordered", workspaceID: id, payload: ["index": "\(target + 1)"])
+        savePersistedState()
+        return true
+    }
+
+    func moveSelectedWorkspace(by delta: Int) {
+        guard let id = selectedWorkspaceID, let from = workspaces.firstIndex(where: { $0.id == id }) else { return }
+        moveWorkspace(id, toIndex: from + delta)
     }
 
     func adjustFontSize(delta: CGFloat) {
@@ -1544,6 +1570,7 @@ final class AppStore {
             defaultSSHTransport = transport
         }
         globalUserCommands = cfg.commands ?? []
+        shortcutOverrides = cfg.shortcuts ?? [:]
     }
 
     func setThemePreset(_ preset: VmuxThemePreset) {
