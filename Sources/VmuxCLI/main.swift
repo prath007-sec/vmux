@@ -252,6 +252,8 @@ struct VmuxCLI {
         case "theme":
             command = "theme"
             if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
+        case "setup":
+            command = "setup"
         case "inspector":
             command = "inspector"
             if params["tab"] == nil, let tab = positionals.first { params["tab"] = tab }
@@ -583,6 +585,7 @@ struct VmuxCLI {
           vmux browser back | forward | reload | url | eval <javascript>
           vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
           vmux agents
+          vmux setup                        Run the project's setup and run commands (vmux.json) in a new tab
           vmux inspector <changes|files|notes|agents|hide>   Show a tab of the right sidebar
           vmux review add --file <path> [--line N] --comment <text>
           vmux review [list|send|clear|ci]  Comments on a diff, sent to the agent as one message;

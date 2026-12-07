@@ -250,6 +250,25 @@ extension AppStore {
         recordEvent("ci.sent", detail: "PR #\(pr.number) to \(surfaces[target]?.displayTitle ?? "pane")")
         return true
     }
+
+    // MARK: - Project setup
+
+    /// Runs the project's `setup` and `run` commands, from its vmux.json, in a new tab of
+    /// the workspace. Returns the line it ran, or nil when the project defines neither.
+    @discardableResult
+    func runWorkspaceSetup(in workspace: WorkspaceModel) -> String? {
+        guard let cwd = primarySurface(for: workspace)?.cwd,
+              let config = VmuxConfigService.loadProjectConfig(in: cwd),
+              let line = WorkspacePorts.setupLine(setup: config.setup, run: config.run),
+              let surface = addSurface(in: workspace.id, kind: .terminal, select: false) else { return nil }
+        surface.customTitle = "setup"
+        // The new shell needs a moment before it reads input.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { [weak self] in
+            self?.submitText(line, toSurface: surface.id)
+        }
+        recordEvent("workspace.setup", detail: line, workspaceID: workspace.id)
+        return line
+    }
 }
 
 struct PaneSearchResult: Equatable {

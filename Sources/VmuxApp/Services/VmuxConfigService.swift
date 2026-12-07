@@ -26,6 +26,12 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var defaultSSHTransport: String?
     /// Points added to the terminal font size (the base size comes from the Ghostty config).
     var fontSizeOffset: Double?
+    /// Project files only. `setup` runs once in a new worktree workspace (install
+    /// dependencies, say) and `run` after it (a dev server). `usePort` also sets PORT to the
+    /// workspace's own port, which `VMUX_PORT` always holds.
+    var setup: String?
+    var run: String?
+    var usePort: Bool?
     var commands: [VmuxProjectCommand]?
 }
 
@@ -109,19 +115,26 @@ enum VmuxConfigService {
     }
 
     static func loadProjectCommands(in cwd: String) -> [VmuxProjectCommand] {
-        let base = URL(fileURLWithPath: cwd)
-        let candidates = [
-            base.appendingPathComponent("vmux.json"),
-            base.appendingPathComponent(".vmux.json")
-        ]
-        for url in candidates where FileManager.default.fileExists(atPath: url.path) {
-            if let data = try? Data(contentsOf: url),
-               let cfg = try? JSONDecoder().decode(VmuxUserConfigFile.self, from: data),
-               let cmds = cfg.commands {
-                return cmds
+        loadProjectConfig(in: cwd)?.commands ?? []
+    }
+
+    /// The project's `vmux.json` (or `.vmux.json`): the nearest one in `cwd` or a folder
+    /// above it, stopping at the home folder. The global config file is never taken for one.
+    static func loadProjectConfig(in cwd: String, home: String = NSHomeDirectory()) -> VmuxUserConfigFile? {
+        var dir = URL(fileURLWithPath: cwd).standardizedFileURL
+        let stop = URL(fileURLWithPath: home).standardizedFileURL.path
+        for _ in 0..<24 {
+            guard dir.path != stop, dir.path != "/" else { return nil }
+            for name in ["vmux.json", ".vmux.json"] {
+                let url = dir.appendingPathComponent(name)
+                guard url.standardizedFileURL.path != globalConfigURL.standardizedFileURL.path,
+                      let data = try? Data(contentsOf: url),
+                      let cfg = try? JSONDecoder().decode(VmuxUserConfigFile.self, from: data) else { continue }
+                return cfg
             }
+            dir.deleteLastPathComponent()
         }
-        return []
+        return nil
     }
 
     static func createStarterConfig(at url: URL, isProject: Bool) throws {
@@ -133,6 +146,9 @@ enum VmuxConfigService {
             notifyMinSeconds: isProject ? nil : 10,
             defaultBrowserURL: isProject ? nil : "https://www.google.com",
             defaultSSHTransport: isProject ? nil : "ssh",
+            setup: isProject ? "npm install" : nil,
+            run: isProject ? "npm run dev" : nil,
+            usePort: isProject ? true : nil,
             commands: isProject
                 ? [
                     VmuxProjectCommand(name: "Start Dev Server", command: "npm run dev", target: "tab"),

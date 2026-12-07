@@ -107,6 +107,8 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
     private var currentRows: UInt16 = 24
 
     private var fontFamilyName: String?
+    /// Environment the store adds to every shell started in this pane.
+    private let extraEnvironment: [String: String]
 
     init(
         surfaceID: UUID,
@@ -116,8 +118,10 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
         initialCWD: String,
         ghosttyConfig: GhosttyUserConfig,
         customCommand: String? = nil,
-        restoredScrollback: String? = nil
+        restoredScrollback: String? = nil,
+        extraEnvironment: [String: String] = [:]
     ) {
+        self.extraEnvironment = extraEnvironment
         self.surfaceID = surfaceID
         self.surfaceShortNumber = surfaceShortNumber
         self.paneID = paneID
@@ -241,6 +245,7 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
             }
         }
 
+        for (key, value) in extraEnvironment { envDict[key] = value }
         envDict["TERM"] = "xterm-256color"
         envDict["COLORTERM"] = "truecolor"
         envDict["TERM_PROGRAM"] = "vmux"

@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import VmuxProtocol
 @testable import VmuxApp
 
 @Suite struct ThemePaletteTests {
@@ -93,6 +94,22 @@ import Foundation
         #expect(loaded.shortcuts == ["new-window": "cmd+shift+y"])
     }
 
+    @Test func theProjectFileIsFoundFromASubfolderButNotPastHome() throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("vmux-home-\(UUID().uuidString)").standardizedFileURL
+        let project = home.appendingPathComponent("code/app")
+        let deep = project.appendingPathComponent("src/ui")
+        try FileManager.default.createDirectory(at: deep, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try #"{"setup":"npm ci","run":"npm run dev","usePort":true}"#.write(to: project.appendingPathComponent("vmux.json"), atomically: true, encoding: .utf8)
+        // A file in the home folder itself is somebody's settings, not a project.
+        try #"{"setup":"rm -rf /"}"#.write(to: home.appendingPathComponent("vmux.json"), atomically: true, encoding: .utf8)
+
+        let found = VmuxConfigService.loadProjectConfig(in: deep.path, home: home.path)
+        #expect(found?.setup == "npm ci" && found?.run == "npm run dev" && found?.usePort == true)
+        #expect(VmuxConfigService.loadProjectConfig(in: home.appendingPathComponent("code").path, home: home.path) == nil)
+        #expect(VmuxConfigService.loadProjectConfig(in: home.path, home: home.path) == nil)
+    }
+
     @Test func aBrokenFileIsLeftAlone() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("vmux-settings-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -102,5 +119,28 @@ import Foundation
         try broken.write(to: url, atomically: true, encoding: .utf8)
         #expect(!VmuxConfigService.saveGlobalSettings(["themePreset": "Daylight"], to: url))
         #expect(try String(contentsOf: url, encoding: .utf8) == broken)
+    }
+}
+
+@Suite struct WorkspacePortsTests {
+    @Test func eachWorkspaceGetsItsOwnBlock() {
+        #expect(WorkspacePorts.base(forWorkspace: 1) == 4000)
+        #expect(WorkspacePorts.base(forWorkspace: 2) == 4010)
+        #expect(WorkspacePorts.base(forWorkspace: 0) == 4000)
+        let bases = (1...WorkspacePorts.blocks).map(WorkspacePorts.base(forWorkspace:))
+        #expect(Set(bases).count == bases.count)
+        #expect(bases.max()! + WorkspacePorts.blockSize - 1 < 60000)
+        #expect(WorkspacePorts.base(forWorkspace: WorkspacePorts.blocks + 1) == 4000)
+    }
+
+    @Test func portIsOnlySetWhenTheProjectAsks() {
+        #expect(WorkspacePorts.environment(forWorkspace: 3, setPORT: false) == ["VMUX_PORT": "4020", "VMUX_PORT_END": "4029"])
+        #expect(WorkspacePorts.environment(forWorkspace: 3, setPORT: true)["PORT"] == "4020")
+    }
+
+    @Test func setupThenRun() {
+        #expect(WorkspacePorts.setupLine(setup: " npm ci ", run: "npm run dev") == "npm ci && npm run dev")
+        #expect(WorkspacePorts.setupLine(setup: nil, run: "make serve") == "make serve")
+        #expect(WorkspacePorts.setupLine(setup: "  ", run: nil) == nil)
     }
 }

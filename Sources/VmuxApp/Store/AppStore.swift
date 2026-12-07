@@ -1888,6 +1888,7 @@ final class AppStore {
         guard workspaces.count > beforeCount, let forked = workspaces.last else { return nil }
         forked.customName = newName ?? "\(workspaceDisplayTitle(sourceWS)) (fork)"
         recordEvent("workspace.fork", detail: workspaceDisplayTitle(forked), workspaceID: forked.id)
+        if useGitWorktree { runWorkspaceSetup(in: forked) }
         savePersistedState()
         return forked
     }
@@ -2260,6 +2261,7 @@ final class AppStore {
                 PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
                 PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
+                PaletteItem(id: "run-setup", title: "Run Project Setup", subtitle: "Run the setup and run commands from this project's vmux.json in a new tab", shortcut: nil, icon: "shippingbox", action: { [weak self] in if let ws = self?.selectedWorkspace { self?.runWorkspaceSetup(in: ws) } }),
                 PaletteItem(id: "send-review", title: "Send Review Comments to Agent", subtitle: "Send the comments left on diff lines as one message", shortcut: nil, icon: "text.bubble", action: { [weak self] in self?.sendReviewComments() }),
                 PaletteItem(id: "send-ci", title: "Send Failing CI to Agent", subtitle: "Ask this workspace's agent to fix its failing pull request checks", shortcut: nil, icon: "xmark.seal", action: { [weak self] in if let ws = self?.selectedWorkspace { self?.sendCIFailureToAgent(in: ws) } }),
                 PaletteItem(id: "search-panes", title: "Search All Panes…", subtitle: "Find text in the output of every terminal, in any window", shortcut: "⇧⌘F", icon: "text.magnifyingglass", action: { [weak self] in self?.openCommandPalette(mode: .searchPanes) }),
@@ -2532,7 +2534,11 @@ final class AppStore {
             initialCWD: surface.cwd,
             ghosttyConfig: ghosttyConfig,
             customCommand: surface.customCommand,
-            restoredScrollback: restoredScrollback
+            restoredScrollback: restoredScrollback,
+            extraEnvironment: WorkspacePorts.environment(
+                forWorkspace: workspaces.first(where: { $0.id == workspaceID })?.shortNumber ?? max(nextWorkspaceNum - 1, 1),
+                setPORT: VmuxConfigService.loadProjectConfig(in: surface.cwd)?.usePort == true
+            )
         ))
         controller.onTitleChange = { [weak self] title in
             self?.surfaces[surface.id]?.terminalTitle = title

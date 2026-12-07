@@ -80,6 +80,8 @@ struct TerminalEngineRequest {
     var ghosttyConfig: GhosttyUserConfig
     var customCommand: String?
     var restoredScrollback: String?
+    /// Added to the pane's environment (the workspace's ports, for one).
+    var extraEnvironment: [String: String] = [:]
 }
 
 enum TerminalEngineKind: String, CaseIterable, Sendable {
@@ -114,7 +116,8 @@ enum TerminalEngineFactory {
                 initialCWD: request.initialCWD,
                 ghosttyConfig: request.ghosttyConfig,
                 customCommand: request.customCommand,
-                restoredScrollback: request.restoredScrollback
+                restoredScrollback: request.restoredScrollback,
+                extraEnvironment: request.extraEnvironment
             )
         }
     }
