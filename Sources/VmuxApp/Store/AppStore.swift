@@ -2573,7 +2573,10 @@ final class AppStore {
         ))
         if fontSizeOffset != 0 { controller.setFontSize(ghosttyConfig.fontSize + fontSizeOffset) }
         controller.onTitleChange = { [weak self] title in
-            self?.surfaces[surface.id]?.terminalTitle = title
+            // Agents redraw the title many times a second (a spinner in front); only a change
+            // of the words is worth a redraw here.
+            let cleaned = AgentOverview.title(fromTerminalTitle: title)
+            if let surf = self?.surfaces[surface.id], surf.terminalTitle != cleaned { surf.terminalTitle = cleaned }
         }
         controller.onDirectoryChange = { [weak self] dir in
             self?.surfaces[surface.id]?.cwd = dir

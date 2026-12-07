@@ -73,6 +73,8 @@ enum VmuxTheme {
     static var tabHoverBg: Color { Color(hex: palette.tabHover) }
     static var canvasBg: Color { Color(hex: palette.canvas) }
     static var panelBg: Color { Color(hex: palette.panel) }
+    /// The warm orange agents are marked with on tabs.
+    static var agentMark: Color { Color(red: 0.85, green: 0.47, blue: 0.34) }
     static var rowHoverBg: Color { ink.opacity(palette.isDark ? 0.055 : 0.06) }
     static var activeWorkspaceBlue: Color { Color(hex: palette.accent) }
     static var attentionRing: Color { Color(hex: palette.isDark ? "#0A84FF" : palette.accent) }

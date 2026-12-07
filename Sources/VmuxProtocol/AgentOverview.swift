@@ -60,6 +60,15 @@ public enum AgentOverview {
         return plain.first?.id
     }
 
+    /// The name an agent gives its terminal, ready to show on a tab: the spinner or status
+    /// mark it puts in front is dropped, and so is anything too long. Nil when nothing is left.
+    public static func title(fromTerminalTitle raw: String) -> String? {
+        let body = raw.drop { !($0.isLetter || $0.isNumber) }
+        let cleaned = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return cleaned.count > 80 ? String(cleaned.prefix(79)) + "…" : cleaned
+    }
+
     public static func label(_ state: AgentState?) -> String {
         switch state {
         case .needsInput: return "Needs input"

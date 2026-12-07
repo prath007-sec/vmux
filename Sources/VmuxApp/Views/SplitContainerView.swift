@@ -310,9 +310,17 @@ private struct SurfaceTabChip: View {
 
         HStack(spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(isSelected ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
+                if surface.kind == .terminal, surface.agentState != nil {
+                    // A pane with an agent in it wears the agent's mark instead of a terminal.
+                    Image(systemName: "asterisk")
+                        .font(.system(size: 11, weight: .heavy))
+                        .foregroundStyle(VmuxTheme.agentMark)
+                        .accessibilityLabel("Agent")
+                } else {
+                    Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(isSelected ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
+                }
 
                 if isRenaming {
                     TextField("Tab title", text: $store.renameSurfaceDraft, onCommit: {

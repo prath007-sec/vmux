@@ -124,6 +124,8 @@ final class SurfaceModel: Identifiable {
         }
         switch kind {
         case .terminal:
+            // An agent names its terminal after the task in hand; show that while it runs.
+            if agentState != nil, let terminalTitle, !terminalTitle.isEmpty { return terminalTitle }
             return folderDisplayName
         case .browser:
             if let pageTitle, !pageTitle.isEmpty {

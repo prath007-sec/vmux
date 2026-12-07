@@ -168,4 +168,13 @@ import VmuxProtocol
         #expect(ShortcutSpec.parse("ctrl+opt+left")?.glyphs == "⌃⌥←")
         #expect(ShortcutSpec.parse("cmd+,")?.glyphs == "⌘,")
     }
+
+    @Test func anAgentsTerminalTitleBecomesATabName() {
+        #expect(AgentOverview.title(fromTerminalTitle: "✳ Red and blue subagents") == "Red and blue subagents")
+        #expect(AgentOverview.title(fromTerminalTitle: "⠂ Claude Code") == "Claude Code")
+        #expect(AgentOverview.title(fromTerminalTitle: "  2 files changed ") == "2 files changed")
+        #expect(AgentOverview.title(fromTerminalTitle: "✳ ") == nil)
+        #expect(AgentOverview.title(fromTerminalTitle: "") == nil)
+        #expect(AgentOverview.title(fromTerminalTitle: String(repeating: "a", count: 200))?.count == 80)
+    }
 }
