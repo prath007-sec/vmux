@@ -185,6 +185,46 @@ extension AppStore {
                 "available": .array(VmuxThemePreset.allCases.map { .string($0.rawValue) })
             ]))
 
+        case "checkpoint":
+            let path = request.params["cwd"]
+                ?? resolveWorkspace(from: request.params).flatMap { primarySurface(for: $0)?.cwd }
+                ?? focusedSurface?.cwd ?? NSHomeDirectory()
+            let action = request.params["action"] ?? "list"
+            let label = request.params["label"] ?? "saved by hand"
+            let wanted = request.params["id"] ?? "latest"
+            let json: @Sendable (Checkpoint) -> JSONValue = { c in
+                .object(["id": .string(c.id), "commit": .string(String(c.commit.prefix(10))),
+                         "label": .string(c.label), "seconds_ago": .int(Int(Date().timeIntervalSince(c.date)))])
+            }
+            let response: VmuxResponse = await Task.detached(priority: .userInitiated) {
+                guard let root = CheckpointService.repositoryRoot(for: path) else {
+                    return VmuxResponse.failure(id: request.id, error: "Not inside a git repository")
+                }
+                switch action {
+                case "create", "save":
+                    let result = CheckpointService.create(in: root, label: label)
+                    return .success(id: request.id, data: .object([
+                        "saved": .bool(result.checkpoint != nil), "message": .string(result.message),
+                        "checkpoint": result.checkpoint.map(json) ?? .null
+                    ]))
+                case "restore":
+                    let result = CheckpointService.restore(wanted, in: root)
+                    guard let restored = result.checkpoint else {
+                        return .failure(id: request.id, error: result.message)
+                    }
+                    return .success(id: request.id, data: json(restored))
+                case "changed":
+                    guard let target = Checkpoint.find(wanted, in: CheckpointService.list(in: root)) else {
+                        return .failure(id: request.id, error: "No such checkpoint")
+                    }
+                    return .success(id: request.id, data: .array(CheckpointService.changedFiles(since: target, in: root).map { .string($0) }))
+                default:
+                    return .success(id: request.id, data: .array(CheckpointService.list(in: root).map(json)))
+                }
+            }.value
+            if action == "restore" { refreshDiffInspector() }
+            return response
+
         case "setup":
             guard let ws = resolveWorkspace(from: request.params) else {
                 return .failure(id: request.id, error: "Workspace not found")

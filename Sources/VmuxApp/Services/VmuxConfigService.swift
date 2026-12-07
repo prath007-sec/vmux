@@ -26,6 +26,8 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var defaultSSHTransport: String?
     /// Points added to the terminal font size (the base size comes from the Ghostty config).
     var fontSizeOffset: Double?
+    /// Whether to save a checkpoint of the project's files around each agent turn (default on).
+    var autoCheckpoints: Bool?
     /// Project files only. `setup` runs once in a new worktree workspace (install
     /// dependencies, say) and `run` after it (a dev server). `usePort` also sets PORT to the
     /// workspace's own port, which `VMUX_PORT` always holds.

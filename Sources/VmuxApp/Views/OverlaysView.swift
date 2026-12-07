@@ -28,7 +28,9 @@ struct CommandPaletteOverlayView: View {
                         .foregroundStyle(VmuxTheme.iconSecondary)
 
                     TextField(
-                        store.commandPaletteMode == .searchPanes
+                        store.commandPaletteMode == .checkpoints
+                            ? (store.checkpoints.isEmpty ? "No checkpoints yet for this project" : "Choose a checkpoint to restore…")
+                            : store.commandPaletteMode == .searchPanes
                             ? "Search the output of every terminal…"
                             : (store.commandPaletteMode == .workspacesOnly
                                 ? "Switch to workspace…"
