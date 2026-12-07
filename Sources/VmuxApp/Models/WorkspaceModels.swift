@@ -69,6 +69,8 @@ final class SurfaceModel: Identifiable {
     var lastExitCode: Int? = nil
     /// What the agent running in this pane is doing; nil when no agent has reported in.
     var agentState: AgentState? = nil
+    /// Which agent is running in the pane, when one is recognised.
+    var agentBrand: AgentBrand? = nil
     /// The agent's latest words to the user (its closing message, or what it is asking).
     var agentMessage: String? = nil
     /// When `agentState` last changed.
@@ -127,7 +129,7 @@ final class SurfaceModel: Identifiable {
         switch kind {
         case .terminal:
             // An agent names its terminal after the task in hand; show that while it runs.
-            if agentState != nil, let terminalTitle, !terminalTitle.isEmpty { return terminalTitle }
+            if agentState != nil || agentBrand != nil, let terminalTitle, !terminalTitle.isEmpty { return terminalTitle }
             return folderDisplayName
         case .browser:
             if let pageTitle, !pageTitle.isEmpty {

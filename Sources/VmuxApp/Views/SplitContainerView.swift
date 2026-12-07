@@ -312,8 +312,16 @@ private struct SurfaceTabChip: View {
 
         HStack(spacing: 6) {
             HStack(spacing: 6) {
-                if surface.kind == .terminal, surface.agentState != nil {
-                    // A pane with an agent in it wears the agent's mark instead of a terminal.
+                if surface.kind == .terminal, let brand = surface.agentBrand, let icon = AgentIcons.image(for: brand) {
+                    // A pane with an agent in it wears that agent's own icon.
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 15, height: 15)
+                        .help(brand.title)
+                        .accessibilityLabel(brand.title)
+                } else if surface.kind == .terminal, surface.agentState != nil || surface.agentBrand != nil {
+                    // No app to borrow an icon from: a plain agent mark.
                     Image(systemName: "asterisk")
                         .font(.system(size: 11, weight: .heavy))
                         .foregroundStyle(VmuxTheme.agentMark)

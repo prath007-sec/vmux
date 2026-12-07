@@ -143,10 +143,24 @@ extension AppStore {
             // Back at the prompt, so any agent that ran here has gone, even if it was killed
             // and never sent its own goodbye.
             surf.setAgentState(nil)
+            surf.agentBrand = nil
         }
         surf.isCommandRunning = (report.event == .command)
         if let tty = report.tty {
             surf.ttyName = tty
+        }
+        if report.event == .command, let tty = surf.ttyName {
+            // See whether the command just started is an agent, once it has had a moment to
+            // start. Agents without hooks (Antigravity, Gemini, Codex…) are known only this way.
+            let id = surf.id
+            Task.detached(priority: .utility) { [weak self] in
+                try? await Task.sleep(nanoseconds: 700_000_000)
+                let brand = AgentBrand.identify(processList: AgentIcons.processList(onTTY: tty))
+                await MainActor.run { [weak self] in
+                    guard let surf = self?.surfaces[id], surf.isCommandRunning, surf.agentBrand != brand else { return }
+                    if brand != nil || surf.agentState == nil { surf.agentBrand = brand }
+                }
+            }
         }
         if let cwd = report.cwd {
             surf.cwd = cwd
@@ -197,6 +211,11 @@ extension AppStore {
         case .stop, .notification: if let message = event.message { surf.agentMessage = message }
         case .userPromptSubmit, .sessionStart, .sessionEnd: surf.agentMessage = nil
         default: break
+        }
+        if event.kind == .sessionEnd {
+            surf.agentBrand = nil
+        } else if surf.agentBrand == nil {
+            surf.agentBrand = AgentBrand.identify(commandLine: event.provider)
         }
         if event.kind != .sessionEnd {
             surf.lastAgentProvider = event.provider

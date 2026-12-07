@@ -177,4 +177,20 @@ import VmuxProtocol
         #expect(AgentOverview.title(fromTerminalTitle: "") == nil)
         #expect(AgentOverview.title(fromTerminalTitle: String(repeating: "a", count: 200))?.count == 80)
     }
+
+    @Test func agentsAreRecognisedFromTheirCommand() {
+        #expect(AgentBrand.identify(commandLine: "claude --resume abc") == .claude)
+        #expect(AgentBrand.identify(commandLine: "/Users/me/.local/bin/agy") == .antigravity)
+        #expect(AgentBrand.identify(commandLine: "node /opt/homebrew/bin/gemini -m pro") == .gemini)
+        #expect(AgentBrand.identify(commandLine: "npx codex") == .codex)
+        #expect(AgentBrand.identify(commandLine: "FOO=1 env cursor-agent") == .cursor)
+        #expect(AgentBrand.identify(commandLine: "/Applications/Vmux.app/Contents/Resources/agent-shims/claude") == .claude)
+        // Not agents: a file that happens to be named after one, a shell, nothing.
+        #expect(AgentBrand.identify(commandLine: "vim claude.md") == nil)
+        #expect(AgentBrand.identify(commandLine: "cat codex") == nil)
+        #expect(AgentBrand.identify(commandLine: "-zsh") == nil)
+        #expect(AgentBrand.identify(commandLine: "") == nil)
+        #expect(AgentBrand.identify(processList: "-zsh\nnode /x/claude\nps -o args=") == .claude)
+        #expect(AgentBrand.identify(processList: "-zsh\npython3 -m http.server") == nil)
+    }
 }
