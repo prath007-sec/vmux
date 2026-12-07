@@ -56,6 +56,21 @@ public struct ShortcutSpec: Equatable, Hashable, Sendable {
 }
 
 public enum WorkspaceOrder {
+    public static let stockGroups = ["Development", "Agents", "Review"]
+
+    /// Group names to offer: those already in use, in first-use order, then the stock names
+    /// not yet used. Names differing only in case count as one.
+    public static func groupChoices(inUse: [String]) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for name in inUse + stockGroups {
+            let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty, seen.insert(trimmed.lowercased()).inserted else { continue }
+            out.append(trimmed)
+        }
+        return out
+    }
+
     /// A position inside a list of `count` items.
     public static func clamped(_ index: Int, count: Int) -> Int {
         min(max(index, 0), max(count - 1, 0))

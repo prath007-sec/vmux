@@ -139,7 +139,7 @@ struct PaneGroupView: View {
     let isMultiplePanes: Bool
 
     var body: some View {
-        let attention = store.paneNeedsAttention(paneGroup)
+        let attention = store.paneNeedsAttention(paneGroup) || store.paneAgentNeedsInput(paneGroup)
 
         VStack(spacing: 0) {
             // Exact cmux Bonsplit Tab Bar: [ >_ ~ x ] ... [>_] [globe] [split-r] [split-d]
@@ -203,9 +203,10 @@ struct PaneGroupView: View {
                 PremiereDropZoneOverlay(zone: zone)
                     .allowsHitTesting(false)
             } else if attention {
-                // Notification Ring! (cmux's signature blue ring around panes needing attention)
+                // A ring around panes that want attention: amber when an agent is waiting
+                // for an answer, blue for any other notification.
                 RoundedRectangle(cornerRadius: 4)
-                    .stroke(VmuxTheme.attentionRing, lineWidth: 2)
+                    .stroke(store.paneAgentNeedsInput(paneGroup) ? VmuxTheme.amber : VmuxTheme.attentionRing, lineWidth: 2)
                     .padding(1)
                     .allowsHitTesting(false)
             } else if isMultiplePanes && isPaneFocused {
@@ -317,10 +318,7 @@ private struct SurfaceTabChip: View {
                     .frame(minWidth: 40, maxWidth: 140)
                 } else {
                     if let agent = surface.agentState {
-                        Circle()
-                            .fill(agent == .needsInput ? Color.orange : (agent == .working ? Color.green : VmuxTheme.textSecondary.opacity(0.6)))
-                            .frame(width: 6, height: 6)
-                            .help(agent == .needsInput ? "Agent needs input" : (agent == .working ? "Agent working" : "Agent idle"))
+                        AgentStateDot(state: agent)
                     }
                     Text(surface.displayTitle)
                         .font(.system(size: 12, weight: .regular))

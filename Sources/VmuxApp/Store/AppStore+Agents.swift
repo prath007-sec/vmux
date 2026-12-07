@@ -91,4 +91,53 @@ extension AppStore {
             "detail": .string(entry.detail)
         ])
     }
+
+    /// The most pressing agent state among a workspace's panes.
+    func agentState(for workspace: WorkspaceModel) -> AgentState? {
+        let states = workspace.paneIDs
+            .flatMap { paneGroups[$0]?.surfaceIDs ?? [] }
+            .compactMap { surfaces[$0]?.agentState }
+        return [.needsInput, .working, .idle].first(where: states.contains)
+    }
+
+    func paneAgentNeedsInput(_ paneGroup: PaneGroupModel) -> Bool {
+        paneGroup.surfaceIDs.contains { surfaces[$0]?.agentState == .needsInput }
+    }
+
+    // MARK: - Sidebar order and groups
+
+    /// Group names offered in the workspace menu: the ones in use, then the stock ones.
+    var workspaceGroupChoices: [String] {
+        WorkspaceOrder.groupChoices(inUse: workspaces.compactMap(\.groupName))
+    }
+
+    /// Asks for a new group name and puts the workspace in it.
+    func promptForWorkspaceGroup(_ workspaceID: UUID) {
+        let alert = NSAlert()
+        alert.messageText = "New Workspace Group"
+        alert.informativeText = "Workspaces in the same group sit together in the sidebar."
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.placeholderString = "Group name"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        setWorkspaceGroup(workspaceID, name: field.stringValue)
+    }
+
+    /// A workspace row dropped on another: it takes that row's place and joins its group
+    /// and window.
+    @discardableResult
+    func dropWorkspace(_ dragged: UUID, onto target: UUID) -> Bool {
+        workspaceDropTargetID = nil
+        guard dragged != target,
+              let moving = workspaces.first(where: { $0.id == dragged }),
+              let destination = workspaces.first(where: { $0.id == target }),
+              let index = workspaces.firstIndex(where: { $0.id == target }) else { return false }
+        let window = windowLayout.window(of: target)
+        if windowLayout.window(of: dragged) != window { _ = moveWorkspace(dragged, toWindow: window) }
+        moving.groupName = destination.groupName
+        return moveWorkspace(dragged, toIndex: index)
+    }
 }

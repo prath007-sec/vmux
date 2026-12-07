@@ -94,6 +94,9 @@ final class AppStore {
 
     var collapsedGroups: Set<String> = []
     var groupingWorkspaceID: UUID? = nil
+    /// The sidebar row a dragged workspace is hovering over.
+    var workspaceDropTargetID: UUID? = nil
+    var socketIsUp: Bool = false
     var groupNameDraft: String = ""
 
     // Wave 2: Settings, Themes, vmux.json Config & Bookmarks
@@ -2816,8 +2819,10 @@ final class AppStore {
         do {
             try server.start()
             socketStatusText = VmuxDefaults.socketPath
+            socketIsUp = true
         } catch {
             socketStatusText = "Socket error: \(error.localizedDescription)"
+            socketIsUp = false
         }
     }
 
