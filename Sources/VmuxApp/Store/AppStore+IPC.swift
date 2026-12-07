@@ -144,6 +144,14 @@ extension AppStore {
                   let from = workspaces.firstIndex(where: { $0.id == ws.id }) else {
                 return .failure(id: request.id, error: "Workspace not found")
             }
+            if let onto = request.params["onto"] {
+                // What dropping this workspace's sidebar row on another one does.
+                guard let target = resolveWorkspace(from: ["workspace": onto], allowFallbackToSelected: false),
+                      dropWorkspace(ws.id, onto: target.id) else {
+                    return .failure(id: request.id, error: "Invalid 'onto' workspace")
+                }
+                return .success(id: request.id)
+            }
             // Positions count the workspaces of the same window, as the sidebar shows them.
             let siblings = workspaces(in: windowID(of: ws.id))
             guard let to = request.params["to"],

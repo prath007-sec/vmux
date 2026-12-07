@@ -46,6 +46,11 @@ import VmuxProtocol
         #expect(AgentHookEvent.paneNumberOverride(env: ["TMUX_PANE": "%0", "VMUX_SURFACE_NUM": "1"]) == nil)
     }
 
+    @Test func groupChoicesListUsedNamesFirstWithoutRepeats() {
+        #expect(WorkspaceOrder.groupChoices(inUse: []) == ["Development", "Agents", "Review"])
+        #expect(WorkspaceOrder.groupChoices(inUse: ["Infra", "agents", " Infra ", ""]) == ["Infra", "agents", "Development", "Review"])
+    }
+
     @Test func ageReadsShort() {
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(2)) == "now")
         #expect(AgentOverview.age(since: t0, now: t0.addingTimeInterval(45)) == "45s")

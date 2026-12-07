@@ -273,7 +273,7 @@ struct VmuxCLI {
             if flags["close"] != nil { params["close"] = "true" }
         case "move-workspace":
             command = "move_workspace"
-            if params["to"] == nil, let to = positionals.first { params["to"] = to }
+            if params["to"] == nil, params["onto"] == nil, let to = positionals.first { params["to"] = to }
         case "group":
             command = "set_group"
             if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }

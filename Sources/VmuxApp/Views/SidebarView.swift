@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VmuxProtocol
 
 /// Top-left titlebar controls: [sidebar.left] [bell] [+ v] [<-] [->]
 struct TitlebarLeadingControlsView: View {
@@ -234,7 +235,7 @@ struct SidebarView: View {
                         let isCollapsed = store.collapsedGroups.contains(groupName)
                         let members = windowWorkspaces.filter { $0.groupName == groupName }
                         Button {
-                            store.toggleGroupCollapsed(groupName)
+                            withAnimation(.easeOut(duration: 0.15)) { store.toggleGroupCollapsed(groupName) }
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: isCollapsed ? "chevron.right" : "chevron.down")
@@ -382,8 +383,8 @@ struct SidebarView: View {
                         store.showSnippetsOverlay = true
                     }
                     Divider()
-                    Button("vmux Docs (cmux reference)") {
-                        if let url = URL(string: "https://cmux.com/docs") {
+                    Button("vmux Docs") {
+                        if let url = URL(string: "https://github.com/prath007-sec/vmux#readme") {
                             NSWorkspace.shared.open(url)
                         }
                     }
@@ -419,8 +420,8 @@ struct SidebarView: View {
                 .popover(isPresented: store.windowBinding(\.showCloudPopover, in: windowID), arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
-                            Circle().fill(VmuxTheme.green).frame(width: 7, height: 7)
-                            Text("Unix Socket Active")
+                            Circle().fill(store.socketIsUp ? VmuxTheme.green : VmuxTheme.red).frame(width: 7, height: 7)
+                            Text(store.socketIsUp ? "Unix Socket Active" : "Unix Socket Unavailable")
                                 .font(.system(size: 12, weight: .semibold))
                                 .foregroundStyle(VmuxTheme.textPrimary)
                         }
@@ -548,6 +549,9 @@ private struct SidebarWorkspaceRow: View {
 
         VStack(alignment: .leading, spacing: 2.5) {
             HStack(spacing: 6) {
+                if let agent = store.agentState(for: workspace) {
+                    AgentStateDot(state: agent, onAccent: isSelected)
+                }
                 if workspace.isMarkedDone {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
@@ -687,15 +691,52 @@ private struct SidebarWorkspaceRow: View {
                     .onDisappear { store.clearWorkspaceRowFrame(for: workspace.id) }
             }
         }
+        .overlay(alignment: .bottom) {
+            if let progress = workspace.progress {
+                GeometryReader { geo in
+                    ZStack(alignment: .leading) {
+                        Capsule().fill(Color.white.opacity(0.10))
+                        Capsule()
+                            .fill(isSelected ? Color.white.opacity(0.9) : VmuxTheme.activeWorkspaceBlue)
+                            .frame(width: geo.size.width * min(max(progress, 0), 1))
+                    }
+                }
+                .frame(height: 2)
+                .padding(.horizontal, 8)
+                .padding(.bottom, 2)
+                .animation(.easeOut(duration: 0.25), value: progress)
+                .accessibilityLabel("Progress \(Int((min(max(progress, 0), 1) * 100).rounded())) percent")
+            }
+        }
         .overlay(
             RoundedRectangle(cornerRadius: 7, style: .continuous)
                 .stroke(
                     isDropTarget
                         ? Color(hex: "#3CA0FF")
-                        : ((!isSelected && attention) ? VmuxTheme.attentionRing : Color.clear),
+                        : (!isSelected && store.agentState(for: workspace) == .needsInput
+                            ? VmuxTheme.amber
+                            : ((!isSelected && attention) ? VmuxTheme.attentionRing : Color.clear)),
                     lineWidth: isDropTarget ? 2 : 1.5
                 )
         )
+        .overlay(alignment: .top) {
+            if store.workspaceDropTargetID == workspace.id {
+                Capsule().fill(VmuxTheme.activeWorkspaceBlue).frame(height: 2).offset(y: -2)
+            }
+        }
+        .draggable(workspace.id.uuidString)
+        .dropDestination(for: String.self) { items, _ in
+            guard let dragged = items.first.flatMap(UUID.init(uuidString:)) else { return false }
+            return store.dropWorkspace(dragged, onto: workspace.id)
+        } isTargeted: { targeted in
+            if targeted {
+                store.workspaceDropTargetID = workspace.id
+            } else if store.workspaceDropTargetID == workspace.id {
+                store.workspaceDropTargetID = nil
+            }
+        }
+        .animation(.easeOut(duration: 0.12), value: isSelected)
+        .animation(.easeOut(duration: 0.12), value: isHovering)
         .shadow(
             color: isDropTarget ? VmuxTheme.activeWorkspaceBlue.opacity(0.85) : .clear,
             radius: isDropTarget ? 8 : 0
@@ -728,9 +769,11 @@ private struct SidebarWorkspaceRow: View {
                 store.showRightSidebar = true
             }
             Menu("Workspace Group") {
-                Button("Development") { store.setWorkspaceGroup(workspace.id, name: "Development") }
-                Button("Agents") { store.setWorkspaceGroup(workspace.id, name: "Agents") }
-                Button("Review") { store.setWorkspaceGroup(workspace.id, name: "Review") }
+                ForEach(store.workspaceGroupChoices, id: \.self) { name in
+                    Button(name) { store.setWorkspaceGroup(workspace.id, name: name) }
+                }
+                Divider()
+                Button("New Group…") { store.promptForWorkspaceGroup(workspace.id) }
                 if workspace.groupName != nil {
                     Divider()
                     Button("Clear Group") { store.setWorkspaceGroup(workspace.id, name: nil) }
@@ -1146,5 +1189,36 @@ private struct FocusTimerPopoverView: View {
         .padding(12)
         .frame(width: 250)
         .background(VmuxTheme.sidebarBg)
+    }
+}
+
+/// The small status light for an agent. Amber and pulsing when it is waiting on the user.
+struct AgentStateDot: View {
+    let state: AgentState
+    var onAccent: Bool = false
+
+    private var color: Color {
+        switch state {
+        case .needsInput: return VmuxTheme.amber
+        case .working: return onAccent ? .white : VmuxTheme.green
+        case .idle: return onAccent ? Color.white.opacity(0.6) : VmuxTheme.textSecondary.opacity(0.6)
+        }
+    }
+
+    var body: some View {
+        Group {
+            if state == .needsInput {
+                TimelineView(.periodic(from: .now, by: 0.9)) { context in
+                    let dim = Int(context.date.timeIntervalSinceReferenceDate / 0.9) % 2 == 0
+                    Circle().fill(color).opacity(dim ? 0.45 : 1)
+                        .animation(.easeInOut(duration: 0.9), value: dim)
+                }
+            } else {
+                Circle().fill(color)
+            }
+        }
+        .frame(width: 7, height: 7)
+        .help("Agent: \(AgentOverview.label(state).lowercased())")
+        .accessibilityLabel("Agent \(AgentOverview.label(state).lowercased())")
     }
 }
