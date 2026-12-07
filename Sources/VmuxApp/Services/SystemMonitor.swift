@@ -23,20 +23,44 @@ actor SystemMonitor {
     private var prevIdleTicks: UInt32 = 0
     private var prevNiceTicks: UInt32 = 0
     private var hasPrevCPUSample: Bool = false
-    private var gitCache: [String: (date: Date, branch: String?, dirty: Bool)] = [:]
+    private var gitCache: [String: (date: Date, dirty: Bool)] = [:]
     private var prCache: [String: (date: Date, info: WorkspacePRInfo?)] = [:]
 
-    func inspect(shellPID: pid_t?, fallbackCWD: String, isAppActive: Bool = true) async -> PaneTelemetry {
-        let resolvedCWD = shellPID.flatMap { Self.currentWorkingDirectory(for: $0) } ?? fallbackCWD
-        let gitInfo = cachedGitStatus(at: resolvedCWD, isAppActive: isAppActive)
-        let ports = shellPID.map { Self.listeningPorts(forTreeRootedAt: $0) } ?? []
-        let prInfo = (isAppActive && gitInfo != nil)
-            ? cachedPRStatus(at: resolvedCWD, branch: gitInfo!.branch)
+    /// One pass over the process table, shared by every pane in a refresh.
+    func processTable() -> PortScanner.ProcessTable {
+        PortScanner.processTable()
+    }
+
+    /// Forces the next `inspect` of `path` to re-check for uncommitted changes.
+    func invalidateGit(at path: String) {
+        gitCache.removeValue(forKey: path)
+    }
+
+    /// - Parameter reportedCWD: the directory the pane's shell last reported while sitting at
+    ///   its prompt. When nil the directory is looked up from the deepest child process, which
+    ///   is what keeps nested shells and long-running agents accurate.
+    func inspect(
+        shellPID: pid_t?,
+        fallbackCWD: String,
+        isAppActive: Bool = true,
+        reportedCWD: String? = nil,
+        processTable: PortScanner.ProcessTable? = nil
+    ) async -> PaneTelemetry {
+        let resolvedCWD = reportedCWD
+            ?? shellPID.flatMap { Self.currentWorkingDirectory(for: $0) }
+            ?? fallbackCWD
+        // The branch is read from HEAD on every refresh, so a checkout made by a program
+        // that never returns to the prompt still shows up.
+        let branch = GitHead.branch(at: resolvedCWD)
+        let dirty = branch != nil ? cachedGitDirty(at: resolvedCWD, isAppActive: isAppActive) : false
+        let ports = shellPID.map { Self.listeningPorts(forShell: $0, table: processTable ?? PortScanner.processTable()) } ?? []
+        let prInfo = (isAppActive && branch != nil)
+            ? cachedPRStatus(at: resolvedCWD, branch: branch!)
             : nil
         return PaneTelemetry(
             cwd: resolvedCWD,
-            gitBranch: gitInfo?.branch,
-            gitDirty: gitInfo?.dirty ?? false,
+            gitBranch: branch,
+            gitDirty: dirty,
             listeningPorts: ports,
             prInfo: prInfo
         )
@@ -105,18 +129,15 @@ actor SystemMonitor {
         return WorkspacePRInfo(number: number, state: state, url: url, ciStatus: ci)
     }
 
-    private func cachedGitStatus(at path: String, isAppActive: Bool) -> (branch: String, dirty: Bool)? {
+    private func cachedGitDirty(at path: String, isAppActive: Bool) -> Bool {
         let ttl: TimeInterval = isAppActive ? 4.0 : 12.0
         let now = Date()
         if let entry = gitCache[path], now.timeIntervalSince(entry.date) < ttl {
-            if let branch = entry.branch {
-                return (branch, entry.dirty)
-            }
-            return nil
+            return entry.dirty
         }
-        let fresh = Self.gitStatus(at: path)
-        gitCache[path] = (now, fresh?.branch, fresh?.dirty ?? false)
-        return fresh
+        let dirty = Self.gitDirty(at: path)
+        gitCache[path] = (now, dirty)
+        return dirty
     }
 
     func sampleSystemResources() -> SystemResourceSnapshot {
@@ -361,38 +382,16 @@ actor SystemMonitor {
         return tree.last
     }
 
-    private static func listeningPorts(forTreeRootedAt rootPID: pid_t) -> [Int] {
-        let pids = processTreePIDs(rootedAt: rootPID)
-        guard !pids.isEmpty else { return [] }
-        let pidList = pids.map(String.init).joined(separator: ",")
-        guard let output = runCommand("/usr/sbin/lsof", args: ["-nP", "-a", "-p", pidList, "-iTCP", "-sTCP:LISTEN", "-Fn"]) else {
-            return []
-        }
-        var ports: Set<Int> = []
-        for line in output.split(separator: "\n") {
-            guard line.hasPrefix("n") else { continue }
-            // Format like n*:3000 or n127.0.0.1:5173 or n[::1]:8080
-            if let colonIndex = line.lastIndex(of: ":") {
-                let portStr = line[line.index(after: colonIndex)...]
-                    .prefix(while: { $0.isNumber })
-                if let port = Int(portStr), port > 0 && port <= 65535 {
-                    ports.insert(port)
-                }
-            }
-        }
-        return ports.sorted()
+    /// Ports opened by anything in the shell's process tree or on its terminal.
+    private static func listeningPorts(forShell rootPID: pid_t, table: PortScanner.ProcessTable) -> [Int] {
+        let pids = processTreePIDs(rootedAt: rootPID) + table.pidsSharingTerminal(with: rootPID)
+        return PortScanner.listeningPorts(pids: pids)
     }
 
-    private static func gitStatus(at path: String) -> (branch: String, dirty: Bool)? {
-        guard FileManager.default.fileExists(atPath: path) else { return nil }
-        guard let branchOut = runCommand("/usr/bin/git", args: ["-C", path, "rev-parse", "--abbrev-ref", "HEAD"]) else {
-            return nil
-        }
-        let branch = branchOut.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !branch.isEmpty else { return nil }
+    private static func gitDirty(at path: String) -> Bool {
+        guard FileManager.default.fileExists(atPath: path) else { return false }
         let statusOut = runCommand("/usr/bin/git", args: ["-C", path, "status", "--porcelain", "--untracked-files=no"]) ?? ""
-        let dirty = !statusOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return (branch, dirty)
+        return !statusOut.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private static func runCommand(_ executable: String, args: [String]) -> String? {

@@ -42,6 +42,17 @@ let package = Package(
             swiftSettings: [
                 .swiftLanguageMode(.v5)
             ]
+        ),
+        .testTarget(
+            name: "VmuxTests",
+            dependencies: [
+                "VmuxProtocol",
+                "VmuxApp"
+            ],
+            path: "Tests/VmuxTests",
+            swiftSettings: [
+                .swiftLanguageMode(.v5)
+            ]
         )
     ]
 )

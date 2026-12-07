@@ -1,5 +1,13 @@
 import SwiftUI
 
+/// Arrow-key movement through the palette list, kept inside its bounds.
+enum PaletteSelection {
+    static func moved(from index: Int, by delta: Int, count: Int) -> Int {
+        guard count > 0 else { return 0 }
+        return min(max(index + delta, 0), count - 1)
+    }
+}
+
 struct CommandPaletteOverlayView: View {
     @Bindable var store: AppStore
 
@@ -36,6 +44,24 @@ struct CommandPaletteOverlayView: View {
                     .textFieldStyle(.plain)
                     .font(.system(size: 13.5))
                     .foregroundStyle(VmuxTheme.textPrimary)
+                    .onKeyPress(.downArrow) {
+                        store.commandPaletteSelectedIndex = PaletteSelection.moved(
+                            from: store.commandPaletteSelectedIndex, by: 1, count: items.count)
+                        return .handled
+                    }
+                    .onKeyPress(.upArrow) {
+                        store.commandPaletteSelectedIndex = PaletteSelection.moved(
+                            from: store.commandPaletteSelectedIndex, by: -1, count: items.count)
+                        return .handled
+                    }
+                    .onKeyPress(.escape) {
+                        store.showCommandPalette = false
+                        return .handled
+                    }
+                    .onChange(of: store.commandPaletteQuery) { _, _ in
+                        // A new filter means a new list; start from its first row.
+                        store.commandPaletteSelectedIndex = 0
+                    }
 
                     Button("Esc") {
                         store.showCommandPalette = false
@@ -52,6 +78,7 @@ struct CommandPaletteOverlayView: View {
 
                 Rectangle().fill(VmuxTheme.divider).frame(height: 1)
 
+                ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(spacing: 2) {
                         ForEach(Array(items.enumerated()), id: \.element.id) { idx, item in
@@ -95,9 +122,14 @@ struct CommandPaletteOverlayView: View {
                                 .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .id(idx)
                         }
                     }
                     .padding(6)
+                }
+                .onChange(of: store.commandPaletteSelectedIndex) { _, newIndex in
+                    proxy.scrollTo(newIndex)
+                }
                 }
                 .frame(maxHeight: 330)
             }

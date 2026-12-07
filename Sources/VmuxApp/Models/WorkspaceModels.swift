@@ -56,6 +56,12 @@ final class SurfaceModel: Identifiable {
     var lastAgentProvider: String? = nil
     var lastAgentSessionID: String? = nil
     var autoResumeCommand: String? = nil
+    /// True once this pane's shell has reported in; its cwd is then pushed, not polled.
+    var shellReportsActive: Bool = false
+    /// Whether the shell is running a command (true) or waiting at its prompt (false).
+    var isCommandRunning: Bool = false
+    var ttyName: String? = nil
+    var lastExitCode: Int? = nil
 
     init(
         id: UUID = UUID(),

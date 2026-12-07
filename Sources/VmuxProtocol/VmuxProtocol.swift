@@ -7,11 +7,43 @@ public enum VmuxDefaults {
     public static let surfaceEnvVar = "VMUX_SURFACE_ID"
     public static let surfaceNumEnvVar = "VMUX_SURFACE_NUM"
 
+    /// Where builds before the socket moved out of /tmp listened.
+    public static let legacySocketPath = "/tmp/vmux.sock"
+
+    /// Default location: a per-user state directory, so other local users cannot reach it.
+    public static var defaultSocketPath: String {
+        NSHomeDirectory() + "/.local/state/vmux/vmux.sock"
+    }
+
+    /// The path the app listens on, and the one exported to panes.
     public static var socketPath: String {
         if let env = ProcessInfo.processInfo.environment[socketEnvVar], !env.isEmpty {
             return env
         }
-        return "/tmp/vmux.sock"
+        return defaultSocketPath
+    }
+
+    /// The path a client should connect to. Outside a pane (no environment variable) it
+    /// falls back to the legacy location when only an older app is running, provided that
+    /// socket belongs to the current user.
+    public static var clientSocketPath: String {
+        if let env = ProcessInfo.processInfo.environment[socketEnvVar], !env.isEmpty {
+            return env
+        }
+        return resolveClientSocketPath(defaultPath: defaultSocketPath, legacyPath: legacySocketPath)
+    }
+
+    static func resolveClientSocketPath(defaultPath: String, legacyPath: String) -> String {
+        var st = stat()
+        if lstat(defaultPath, &st) == 0 {
+            return defaultPath
+        }
+        if lstat(legacyPath, &st) == 0,
+           (st.st_mode & S_IFMT) == S_IFSOCK,
+           st.st_uid == geteuid() {
+            return legacyPath
+        }
+        return defaultPath
     }
 }
 

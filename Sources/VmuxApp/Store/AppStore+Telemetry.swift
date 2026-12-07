@@ -1,0 +1,163 @@
+import AppKit
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+import UserNotifications
+import VmuxProtocol
+
+extension AppStore {
+    // MARK: - Telemetry Loop
+
+    func startTelemetryLoop() {
+        telemetryTask = Task { [weak self] in
+            while !Task.isCancelled {
+                let isActive = await MainActor.run {
+                    NSApp.isActive && (NSApp.windows.first?.occlusionState.contains(.visible) ?? true)
+                }
+                await self?.refreshTelemetry(isAppActive: isActive)
+                try? await Task.sleep(for: .seconds(isActive ? 2.0 : 8.0))
+            }
+        }
+    }
+
+    private func refreshTelemetry(isAppActive: Bool = true) async {
+        if socketServer?.isHealthyOnDisk != true {
+            socketServer?.stop()
+            startSocketServer()
+        }
+
+        let today = Self.todayDateString()
+        if dailyTokensDate != today {
+            dailyTokensDate = today
+            dailyTokensTotal = 0
+            manualReportedTokens = 0
+            tokenResetCutoff = nil
+        }
+
+        refreshRunningApps()
+        systemResources = await SystemMonitor.shared.sampleSystemResources()
+        let summary = await AgentTokenTracker.shared.collectTodaySummary(after: tokenResetCutoff)
+        tokenSummary = summary
+
+        let terminalIDs: [UUID] = surfaces.values.filter { $0.kind == .terminal }.map(\.id)
+        let processTable = await SystemMonitor.shared.processTable()
+
+        for surfID in terminalIDs {
+            await refreshPaneTelemetry(surfID, processTable: processTable, isAppActive: isAppActive)
+            guard let surf = surfaces[surfID] else { continue }
+
+            let normCWD = URL(fileURLWithPath: surf.cwd).standardizedFileURL.path
+            if let wsSnap = summary.byWorkspacePath[normCWD] {
+                surf.detectedTokens = wsSnap.totalTokens
+                surf.contextPercent = wsSnap.contextPercent
+                if let m = wsSnap.latestModel {
+                    surf.detectedModel = m
+                }
+            }
+
+            if let controller = terminalControllers[surfID] {
+                let preview = controller.latestNonEmptyLine()
+                if !preview.isEmpty {
+                    surf.lastOutputLine = preview
+                }
+                if summary.byWorkspacePath[normCWD] == nil {
+                    let screenText = controller.readScreenText(maxLines: 60)
+                    let tokenSample = SystemMonitor.parseTokenTelemetry(from: screenText)
+                    if let parsedTokens = tokenSample.tokens, parsedTokens > surf.detectedTokens {
+                        manualReportedTokens += (parsedTokens - surf.detectedTokens)
+                        surf.detectedTokens = parsedTokens
+                    }
+                    if let pct = tokenSample.contextPercent {
+                        surf.contextPercent = pct
+                    }
+                    if let model = tokenSample.model {
+                        surf.detectedModel = model
+                    }
+                }
+            }
+        }
+
+        dailyTokensTotal = summary.todayTotalTokens + manualReportedTokens
+
+        if showRightSidebar && rightSidebarTab == .changes {
+            refreshDiffInspector()
+        }
+
+        if Date().timeIntervalSince(lastPersistenceSaveDate) >= 4.0 {
+            savePersistedState()
+        }
+    }
+
+    /// Refreshes one pane's directory, branch, change state, PR badge and listening ports.
+    func refreshPaneTelemetry(
+        _ surfID: UUID,
+        processTable: PortScanner.ProcessTable? = nil,
+        isAppActive: Bool = true
+    ) async {
+        guard let before = surfaces[surfID], before.kind == .terminal else { return }
+        let pid = terminalControllers[surfID]?.shellPID
+        // Trust the shell's own report only while it is at its prompt. During a command the
+        // live directory of the deepest child is the better answer.
+        let reportedCWD = (before.shellReportsActive && !before.isCommandRunning) ? before.cwd : nil
+        let telemetry = await SystemMonitor.shared.inspect(
+            shellPID: pid,
+            fallbackCWD: before.cwd,
+            isAppActive: isAppActive,
+            reportedCWD: reportedCWD,
+            processTable: processTable
+        )
+        guard let surf = surfaces[surfID] else { return }
+        surf.childPID = pid
+        if let cwd = telemetry.cwd {
+            surf.cwd = cwd
+        }
+        surf.gitBranch = telemetry.gitBranch
+        surf.gitDirty = telemetry.gitDirty
+        if let pr = telemetry.prInfo {
+            surf.prInfo = pr
+        } else if telemetry.gitBranch == nil {
+            surf.prInfo = nil
+        }
+
+        if !initializedPortBaseline.contains(surfID) {
+            initializedPortBaseline.insert(surfID)
+            surf.listeningPorts = telemetry.listeningPorts
+        } else {
+            let oldPorts = Set(surf.listeningPorts)
+            let newPorts = Set(telemetry.listeningPorts).subtracting(oldPorts).sorted()
+            surf.listeningPorts = telemetry.listeningPorts
+            if let firstNewPort = newPorts.first,
+               let wsID = findWorkspaceID(forSurfaceID: surfID) ?? selectedWorkspaceID {
+                showPortToast(workspaceID: wsID, port: firstNewPort)
+            }
+        }
+    }
+
+    /// Applies what a pane's shell just told us, then refreshes that one pane straight away
+    /// instead of waiting for the next timer tick.
+    func applyShellReport(_ report: ShellReport) -> Bool {
+        guard let surf = surfaces[report.surfaceID], surf.kind == .terminal else { return false }
+        surf.shellReportsActive = true
+        surf.isCommandRunning = (report.event == .command)
+        if let tty = report.tty {
+            surf.ttyName = tty
+        }
+        if let cwd = report.cwd {
+            surf.cwd = cwd
+        }
+        if report.event == .prompt {
+            surf.lastExitCode = report.exitCode
+        }
+        let surfID = report.surfaceID
+        let finishedCommand = report.event == .prompt
+        let cwd = surf.cwd
+        Task { [weak self] in
+            if finishedCommand {
+                // A command just ended; it may have changed the working tree.
+                await SystemMonitor.shared.invalidateGit(at: cwd)
+            }
+            await self?.refreshPaneTelemetry(surfID)
+        }
+        return true
+    }
+}
