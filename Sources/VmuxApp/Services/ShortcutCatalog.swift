@@ -24,6 +24,8 @@ enum ShortcutCatalog {
         ("reopen-closed-tab-workspace", "Reopen Closed Tab / Workspace", "shift+cmd+t"),
         ("rename-workspace", "Rename Workspace…", "shift+cmd+r"),
         ("toggle-mark-workspace-done", "Toggle Mark Workspace Done", "cmd+;"),
+        ("new-window", "New Window", "ctrl+cmd+n"),
+        ("move-workspace-to-new-window", "Move Workspace to New Window", "ctrl+shift+cmd+n"),
         ("move-workspace-up", "Move Workspace Up", "ctrl+cmd+up"),
         ("move-workspace-down", "Move Workspace Down", "ctrl+cmd+down"),
         ("back-in-focus-history", "Back in Focus History", "ctrl+cmd+["),

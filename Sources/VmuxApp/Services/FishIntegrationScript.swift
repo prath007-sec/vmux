@@ -1,11 +1,9 @@
-// from cmux
 import Foundation
 
 extension ShellIntegrationScripts {
     /// `fish/vendor_conf.d/vmux.fish`, found by fish through XDG_DATA_DIRS. It reports
     /// prompts and command starts; the user's own configuration directory is left alone.
     static let fishConfig = #"""
-    # from cmux
     # vmux shell integration for fish. Injected automatically, do not source manually.
 
     if test -n "$VMUX_SURFACE_ID"; and test -n "$VMUX_SOCKET_PATH"; and test -x "$VMUX_CLI_PATH"
@@ -58,3 +56,5 @@ extension ShellIntegrationScripts {
     end
     """#
 }
+
+// The code in this file was adapted from cmux: https://github.com/manaflow-ai/cmux

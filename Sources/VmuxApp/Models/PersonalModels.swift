@@ -164,6 +164,8 @@ struct PersistedWorkspace: Codable, Equatable, Sendable {
     let root: SplitNode
     let focusedPaneID: UUID
     var panes: [PersistedPaneGroup]
+    /// The window this workspace was in; absent in files from before there were several.
+    var windowID: UUID? = nil
 }
 
 struct PersistedAppState: Codable, Equatable, Sendable {
@@ -183,6 +185,8 @@ struct PersistedAppState: Codable, Equatable, Sendable {
     var workspaces: [PersistedWorkspace]
     /// Recently closed tabs and workspaces, so "reopen closed" still works after a restart.
     var closedHistory: [ClosedItemEntry]? = nil
+    /// Open windows with their selection and position; absent in older files.
+    var windows: [WindowLayout.Saved]? = nil
 }
 
 enum RightSidebarTab: String, CaseIterable, Sendable {

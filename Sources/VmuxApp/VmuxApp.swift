@@ -3,6 +3,7 @@ import SwiftUI
 
 final class VmuxAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)?
+    var onShouldTerminate: (() -> Void)?
     private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -19,6 +20,12 @@ final class VmuxAppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Windows close during quit; the store must know not to rearrange them.
+        onShouldTerminate?()
+        return .terminateNow
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
         onTerminate?()
     }
@@ -28,22 +35,44 @@ final class VmuxAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// One window: the main view, told which window it is.
+struct WindowRootView: View {
+    let store: AppStore
+    let windowID: UUID
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        MainWindowView(store: store, windowID: windowID)
+            .environment(\.vmuxWindowID, windowID)
+            .background(WindowTracker(store: store, windowID: windowID))
+            .onAppear {
+                store.openWindowAction = { id in openWindow(id: "main", value: id) }
+                store.openMissingWindows()
+            }
+    }
+}
+
 @main
 struct VmuxApp: App {
     @NSApplicationDelegateAdaptor(VmuxAppDelegate.self) var appDelegate
     private let store = AppStore()
 
     var body: some Scene {
-        WindowGroup("vmux") {
-            MainWindowView(store: store)
+        WindowGroup("vmux", id: "main", for: UUID.self) { $windowID in
+            WindowRootView(store: store, windowID: windowID ?? store.windowLayout.windowIDs[0])
                 .frame(minWidth: 900, minHeight: 580)
                 .onAppear {
+                    appDelegate.onShouldTerminate = { [store] in
+                        MainActor.assumeIsolated { store.isTerminating = true }
+                    }
                     appDelegate.onTerminate = { [store] in
                         MainActor.assumeIsolated {
                             store.shutdown()
                         }
                     }
                 }
+        } defaultValue: {
+            store.windowLayout.windowIDs[0]
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
@@ -58,6 +87,16 @@ struct VmuxApp: App {
                     store.createWorkspaceChoosingFolder()
                 }
                 .keyboardShortcut(store.keyboardShortcut("new-workspace-in-folder"))
+
+                Button("New Window") {
+                    store.newWindow()
+                }
+                .keyboardShortcut(store.keyboardShortcut("new-window"))
+
+                Button("Move Workspace to New Window") {
+                    if let id = store.selectedWorkspaceID { store.moveWorkspaceToNewWindow(id) }
+                }
+                .keyboardShortcut(store.keyboardShortcut("move-workspace-to-new-window"))
 
                 Button("New Terminal Tab") {
                     _ = store.addSurface(kind: .terminal)

@@ -25,7 +25,24 @@ final class AppStore {
     var workspaces: [WorkspaceModel] = []
     var paneGroups: [UUID: PaneGroupModel] = [:]
     var surfaces: [UUID: SurfaceModel] = [:]
-    var selectedWorkspaceID: UUID?
+    /// Which window each workspace is in, and each window's selection.
+    var windowLayout = WindowLayout()
+    var fullScreenWindows: Set<UUID> = []
+    @ObservationIgnored var windowRefs: [UUID: NSWindow] = [:]
+    @ObservationIgnored var requestedWindows: Set<UUID> = []
+    /// Window positions read from the saved state, applied as each window appears.
+    @ObservationIgnored var savedWindowFrames: [UUID: String] = [:]
+    /// Opens a window for an ID; supplied by the first window's view.
+    @ObservationIgnored var openWindowAction: ((UUID) -> Void)?
+    /// True once the app has begun quitting, when closing windows must not rearrange anything.
+    @ObservationIgnored var isTerminating = false
+
+    /// The selected workspace of the window with keyboard focus. Assigning a workspace
+    /// selects it in whichever window it lives in.
+    var selectedWorkspaceID: UUID? {
+        get { windowLayout.selected(in: windowLayout.activeWindowID, order: workspaces.map(\.id)) }
+        set { if let newValue { windowLayout.select(newValue) } }
+    }
     var notifications: [VmuxNotification] = []
 
     // Chrome & Layout State
@@ -228,8 +245,8 @@ final class AppStore {
     // MARK: - Computed Selections
 
     var selectedWorkspace: WorkspaceModel? {
-        guard let id = selectedWorkspaceID else { return workspaces.first }
-        return workspaces.first(where: { $0.id == id }) ?? workspaces.first
+        guard let id = selectedWorkspaceID else { return nil }
+        return workspaces.first(where: { $0.id == id })
     }
 
     var focusedPaneGroup: PaneGroupModel? {
@@ -271,7 +288,8 @@ final class AppStore {
         customName: String? = nil,
         cwd: String? = nil,
         command: String? = nil,
-        select: Bool = true
+        select: Bool = true,
+        inWindow: UUID? = nil
     ) -> WorkspaceModel {
         let wsNum = nextWorkspaceNum; nextWorkspaceNum += 1
         let paneNum = nextPaneNum; nextPaneNum += 1
@@ -306,6 +324,7 @@ final class AppStore {
 
         createTerminalController(for: surface, paneID: paneID, workspaceID: workspaceID)
         workspaces.append(workspace)
+        windowLayout.assign(workspaceID, to: inWindow ?? windowLayout.activeWindowID)
 
         if select {
             selectedWorkspaceID = workspaceID
@@ -332,6 +351,8 @@ final class AppStore {
     func selectWorkspace(_ id: UUID) {
         guard let ws = workspaces.first(where: { $0.id == id }) else { return }
         selectedWorkspaceID = ws.id
+        let home = windowLayout.window(of: ws.id)
+        if home != windowLayout.activeWindowID { focusWindow(home) }
         if let pg = paneGroups[ws.focusedPaneID] {
             clearAttention(forSurfaceID: pg.selectedSurfaceID)
             recordFocusHistory(workspaceID: ws.id, paneID: pg.id, surfaceID: pg.selectedSurfaceID)
@@ -342,8 +363,10 @@ final class AppStore {
     }
 
     func selectWorkspace(at index: Int) {
-        guard index >= 0 && index < workspaces.count else { return }
-        selectWorkspace(workspaces[index].id)
+        // Numbered within the window that has focus.
+        let mine = workspaces(in: windowLayout.activeWindowID)
+        guard index >= 0 && index < mine.count else { return }
+        selectWorkspace(mine[index].id)
     }
 
     func startRenamingSelectedWorkspace() {
@@ -385,13 +408,25 @@ final class AppStore {
         notifications.removeAll { $0.workspaceID == id }
         focusHistory.removeAll { $0.workspaceID == id }
         focusHistoryIndex = min(focusHistoryIndex, focusHistory.count - 1)
+        let home = windowLayout.window(of: id)
+        let wasSelected = windowLayout.selected(in: home, order: workspaces.map(\.id)) == id
+        windowLayout.removeWorkspace(id, order: workspaces.map(\.id))
         workspaces.remove(at: idx)
 
-        if workspaces.isEmpty {
-            _ = createWorkspace(cwd: NSHomeDirectory(), select: true)
-        } else if selectedWorkspaceID == id {
-            let nextIdx = min(idx, workspaces.count - 1)
-            selectWorkspace(workspaces[nextIdx].id)
+        if workspaces(in: home).isEmpty {
+            // A window with nothing left closes, unless it is the only one.
+            if windowLayout.windowIDs.count > 1 {
+                closeWindow(home)
+            } else {
+                _ = createWorkspace(cwd: NSHomeDirectory(), select: true, inWindow: home)
+            }
+        } else if wasSelected, let next = selectedWorkspace(in: home), let pg = paneGroups[next.focusedPaneID] {
+            // The layout already picked the neighbour in the same window.
+            clearAttention(forSurfaceID: pg.selectedSurfaceID)
+            if home == windowLayout.activeWindowID {
+                recordFocusHistory(workspaceID: next.id, paneID: pg.id, surfaceID: pg.selectedSurfaceID)
+                focusNativeView(forSurfaceID: pg.selectedSurfaceID)
+            }
         }
     }
 
@@ -866,8 +901,10 @@ final class AppStore {
     }
 
     func moveSelectedWorkspace(by delta: Int) {
-        guard let id = selectedWorkspaceID, let from = workspaces.firstIndex(where: { $0.id == id }) else { return }
-        moveWorkspace(id, toIndex: from + delta)
+        // Up and down mean among the workspaces of the same window.
+        guard let id = selectedWorkspaceID,
+              let target = windowLayout.moveTarget(for: id, by: delta, order: workspaces.map(\.id)) else { return }
+        moveWorkspace(id, toIndex: target)
     }
 
     func adjustFontSize(delta: CGFloat) {
@@ -1076,6 +1113,7 @@ final class AppStore {
         let mappedFocused = paneIDRemap[pws.focusedPaneID]
         ws.focusedPaneID = (mappedFocused != nil && ws.root.contains(paneID: mappedFocused!)) ? mappedFocused! : firstPane
         workspaces.append(ws)
+        windowLayout.assign(ws.id, to: windowLayout.activeWindowID)
         if select {
             selectWorkspace(ws.id)
         }
@@ -1212,8 +1250,10 @@ final class AppStore {
         )
         drag.currentPoint = pointInWindow
 
+        // Frames are in window coordinates, so only the window the drag began in is tested.
+        let dragWindow = windowLayout.window(of: sourceWorkspaceID)
         if showSidebar,
-           let matchedWS = workspaces.first(where: { ws in
+           let matchedWS = workspaces(in: dragWindow).first(where: { ws in
                ws.id != sourceWorkspaceID && (workspaceRowFramesInWindow[ws.id]?.contains(pointInWindow) == true)
            }) {
             drag.targetWorkspaceID = matchedWS.id
@@ -1227,7 +1267,7 @@ final class AppStore {
         drag.targetPaneID = nil
         drag.targetZone = nil
 
-        if let ws = selectedWorkspace {
+        if let ws = selectedWorkspace(in: dragWindow) {
             let visiblePaneIDs = ws.zoomedPaneID.map { [$0] } ?? ws.paneIDs
             let sourceCount = paneGroups[sourcePaneID]?.surfaceIDs.count ?? 0
             let isSourcePaneCollapsed = (sourceWorkspaceID == ws.id) && (ws.paneIDs.count > 1) && (sourceCount <= 1)
@@ -2781,6 +2821,7 @@ final class AppStore {
     }
 
     func shutdown() {
+        isTerminating = true
         savePersistedState()
         telemetryTask?.cancel()
         focusTimerTask?.cancel()

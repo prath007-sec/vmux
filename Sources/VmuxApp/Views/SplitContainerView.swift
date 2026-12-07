@@ -149,7 +149,7 @@ struct PaneGroupView: View {
                 .fill(VmuxTheme.divider)
                 .frame(height: 1)
 
-            if isPaneFocused && store.showFindBar {
+            if isPaneFocused && store.showFindBar && store.isActiveWindow(store.windowID(of: workspace.id)) {
                 FindBarView(store: store)
                 Rectangle()
                     .fill(VmuxTheme.divider)

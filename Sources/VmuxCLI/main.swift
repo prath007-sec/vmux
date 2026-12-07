@@ -249,6 +249,19 @@ struct VmuxCLI {
             command = "capabilities"
         case "shortcuts":
             command = "list_shortcuts"
+        case "windows", "list-windows":
+            command = "list_windows"
+        case "new-window":
+            command = "new_window"
+        case "move-to-window":
+            command = "move_workspace_to_window"
+            if params["window"] == nil, let to = positionals.first { params["window"] = to }
+        case "focus-window":
+            command = "focus_window"
+            if params["window"] == nil, let to = positionals.first { params["window"] = to }
+        case "close-window":
+            command = "close_window"
+            if params["window"] == nil, let to = positionals.first { params["window"] = to }
         case "find":
             command = "find"
             if params["query"] == nil, !positionals.isEmpty { params["query"] = positionals.joined(separator: " ") }
@@ -555,6 +568,8 @@ struct VmuxCLI {
           vmux browser open <url> --profile <name>
           vmux events --follow [--names agent,surface] [--after-seq N]
           vmux capabilities | shortcuts
+          vmux windows | new-window [--cwd dir] | focus-window <window:N> | close-window [window:N]
+          vmux move-to-window <window:N|new> [--workspace ref]
           vmux find <text> [--previous] | find --close
           vmux move-workspace <position|first|last|up|down> [--workspace ref]
           vmux group <name> | --clear [--workspace ref]

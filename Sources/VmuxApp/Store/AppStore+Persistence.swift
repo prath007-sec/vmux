@@ -76,6 +76,11 @@ extension AppStore {
         let persistedWorkspaces: [PersistedWorkspace] = workspaces
             .compactMap { makePersistedWorkspaceSnapshot($0) }
             .map { $0.strippingScrollback { scrollbacks[$0] = $1 } }
+            .map { saved in
+                var saved = saved
+                saved.windowID = windowLayout.window(of: saved.id)
+                return saved
+            }
 
         // Output text of closed items is not kept across restarts; their layout and
         // directories are.
@@ -103,7 +108,8 @@ extension AppStore {
             tokenResetCutoffTimestamp: tokenResetCutoff?.timeIntervalSince1970,
             selectedWorkspaceID: selectedWorkspaceID,
             workspaces: persistedWorkspaces,
-            closedHistory: closed.isEmpty ? nil : closed
+            closedHistory: closed.isEmpty ? nil : closed,
+            windows: windowLayout.saved(order: workspaces.map(\.id), frames: currentWindowFrames())
         )
 
         // Sorted keys make the output identical when nothing changed, so the file is only
@@ -235,11 +241,14 @@ extension AppStore {
         guard !workspaces.isEmpty else { return false }
         closedHistory = state.closedHistory ?? []
 
-        if let savedSel = state.selectedWorkspaceID,
-           workspaces.contains(where: { $0.id == savedSel }) {
-            selectedWorkspaceID = savedSel
-        } else {
-            selectedWorkspaceID = workspaces.first?.id
+        let live = Set(workspaces.map(\.id))
+        windowLayout = WindowLayout.restored(
+            windows: state.windows,
+            workspaceWindows: state.workspaces.filter { live.contains($0.id) }.map { ($0.id, $0.windowID) },
+            fallbackSelection: state.selectedWorkspaceID
+        )
+        for window in state.windows ?? [] {
+            if let frame = window.frame { savedWindowFrames[window.id] = frame }
         }
 
         if let ws = selectedWorkspace, let pg = paneGroups[ws.focusedPaneID] {

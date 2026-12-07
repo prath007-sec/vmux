@@ -78,6 +78,59 @@ extension AppStore {
                 "query": .string(findQuery), "matches": .int(findMatchCount), "current": .int(findCurrentIndex)
             ]))
 
+        case "list_windows":
+            let entries: [JSONValue] = windowLayout.windowIDs.enumerated().map { index, id in
+                .object([
+                    "ref": .string("window:\(index + 1)"),
+                    "id": .string(id.uuidString),
+                    "active": .bool(id == activeWindowID),
+                    "open": .bool(windowRefs[id] != nil),
+                    "selected_workspace": selectedWorkspace(in: id).map { .string("workspace:\($0.shortNumber)") } ?? .null,
+                    "workspaces": .array(workspaces(in: id).map { .string("workspace:\($0.shortNumber)") })
+                ])
+            }
+            return .success(id: request.id, data: .array(entries))
+
+        case "new_window":
+            let id = newWindow(cwd: request.params["cwd"])
+            return .success(id: request.id, data: .object([
+                "window": .string("window:\(windowLayout.number(of: id) ?? 0)"),
+                "workspace": selectedWorkspace(in: id).map { .string("workspace:\($0.shortNumber)") } ?? .null
+            ]))
+
+        case "move_workspace_to_window":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let raw = request.params["window"] ?? ""
+            if raw == "new" {
+                guard let id = moveWorkspaceToNewWindow(ws.id) else {
+                    return .failure(id: request.id, error: "Invalid move: the workspace is already alone in its window")
+                }
+                return .success(id: request.id, data: .object(["window": .string("window:\(windowLayout.number(of: id) ?? 0)")]))
+            }
+            guard !raw.isEmpty, let target = resolveWindow(raw) else {
+                return .failure(id: request.id, error: "Window not found; give window:N or new")
+            }
+            moveWorkspace(ws.id, toWindow: target)
+            return .success(id: request.id, data: .object(["window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 0)")]))
+
+        case "focus_window":
+            guard let raw = request.params["window"], let id = resolveWindow(raw) else {
+                return .failure(id: request.id, error: "Window not found")
+            }
+            focusWindow(id)
+            return .success(id: request.id)
+
+        case "close_window":
+            guard let id = resolveWindow(request.params["window"]) else {
+                return .failure(id: request.id, error: "Window not found")
+            }
+            guard closeWindow(id) else {
+                return .failure(id: request.id, error: "Invalid: the last window cannot be closed this way")
+            }
+            return .success(id: request.id)
+
         case "move_workspace":
             guard let ws = resolveWorkspace(from: request.params),
                   let from = workspaces.firstIndex(where: { $0.id == ws.id }) else {
@@ -262,7 +315,8 @@ extension AppStore {
                     "ref": .string("workspace:\(ws.shortNumber)"),
                     "name": .string(workspaceDisplayTitle(ws)),
                     "subtitle": .string(workspaceSubtitle(ws)),
-                    "selected": .bool(ws.id == selectedWorkspaceID),
+                    "selected": .bool(ws.id == selectedWorkspace(in: windowID(of: ws.id))?.id),
+                    "window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 1)"),
                     "done": .bool(ws.isMarkedDone),
                     "cwd": .string(primary?.cwd ?? ""),
                     "git_branch": primary?.gitBranch.map { .string($0) } ?? .null,

@@ -4,6 +4,7 @@ import SwiftUI
 /// Top-left titlebar controls: [sidebar.left] [bell] [+ v] [<-] [->]
 struct TitlebarLeadingControlsView: View {
     @Bindable var store: AppStore
+    @Environment(\.vmuxWindowID) private var windowID
 
     var body: some View {
         HStack(spacing: 4) {
@@ -41,7 +42,7 @@ struct TitlebarLeadingControlsView: View {
             }
             .buttonStyle(.plain)
             .help("Notifications (⇧⌘I)")
-            .popover(isPresented: $store.showNotificationsPopover, arrowEdge: .bottom) {
+            .popover(isPresented: store.windowBinding(\.showNotificationsPopover, in: windowID), arrowEdge: .bottom) {
                 NotificationsPopoverView(store: store)
             }
 
@@ -122,6 +123,7 @@ struct TitlebarLeadingControlsView: View {
 
 struct SidebarView: View {
     @Bindable var store: AppStore
+    @Environment(\.vmuxWindowID) private var windowID
 
     var body: some View {
         VStack(spacing: 0) {
@@ -132,7 +134,7 @@ struct SidebarView: View {
                 HStack(spacing: 0) {
                     // Reserve space for native macOS traffic lights when windowed
                     Color.clear
-                        .frame(width: store.isFullScreen ? 10 : 76, height: VmuxTheme.titlebarHeight)
+                        .frame(width: store.isFullScreen(in: windowID) ? 10 : 76, height: VmuxTheme.titlebarHeight)
                         .allowsHitTesting(false)
 
                     TitlebarLeadingControlsView(store: store)
@@ -202,21 +204,24 @@ struct SidebarView: View {
                             .padding(.vertical, 4)
                     }
 
-                    let ungrouped = store.workspaces.filter { ($0.groupName?.isEmpty ?? true) }
+                    // This window's workspaces, numbered as its ⌘1…⌘8 shortcuts count them.
+                    let windowWorkspaces = store.workspaces(in: windowID)
+                    let selectedID = store.selectedWorkspace(in: windowID)?.id
+                    let ungrouped = windowWorkspaces.filter { ($0.groupName?.isEmpty ?? true) }
                     ForEach(ungrouped) { workspace in
-                        let idx = store.workspaces.firstIndex(where: { $0.id == workspace.id }) ?? 0
+                        let idx = windowWorkspaces.firstIndex(where: { $0.id == workspace.id }) ?? 0
                         SidebarWorkspaceRow(
                             store: store,
                             workspace: workspace,
                             index: idx,
-                            isSelected: store.selectedWorkspaceID == workspace.id
+                            isSelected: selectedID == workspace.id
                         )
                     }
 
                     let groupNames: [String] = {
                         var seen: Set<String> = []
                         var ordered: [String] = []
-                        for ws in store.workspaces {
+                        for ws in windowWorkspaces {
                             if let g = ws.groupName, !g.isEmpty, !seen.contains(g) {
                                 seen.insert(g)
                                 ordered.append(g)
@@ -227,7 +232,7 @@ struct SidebarView: View {
 
                     ForEach(groupNames, id: \.self) { groupName in
                         let isCollapsed = store.collapsedGroups.contains(groupName)
-                        let members = store.workspaces.filter { $0.groupName == groupName }
+                        let members = windowWorkspaces.filter { $0.groupName == groupName }
                         Button {
                             store.toggleGroupCollapsed(groupName)
                         } label: {
@@ -252,12 +257,12 @@ struct SidebarView: View {
 
                         if !isCollapsed {
                             ForEach(members) { workspace in
-                                let idx = store.workspaces.firstIndex(where: { $0.id == workspace.id }) ?? 0
+                                let idx = windowWorkspaces.firstIndex(where: { $0.id == workspace.id }) ?? 0
                                 SidebarWorkspaceRow(
                                     store: store,
                                     workspace: workspace,
                                     index: idx,
-                                    isSelected: store.selectedWorkspaceID == workspace.id
+                                    isSelected: selectedID == workspace.id
                                 )
                             }
                         }
@@ -330,7 +335,7 @@ struct SidebarView: View {
         }
         .buttonStyle(.plain)
         .help("Token Usage & Agent CLI Settings")
-        .popover(isPresented: $store.showTokenPopover, arrowEdge: .top) {
+        .popover(isPresented: store.windowBinding(\.showTokenPopover, in: windowID), arrowEdge: .top) {
             TokenUsagePopoverView(store: store)
         }
     }
@@ -350,7 +355,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Account")
-                .popover(isPresented: $store.showAccountPopover, arrowEdge: .top) {
+                .popover(isPresented: store.windowBinding(\.showAccountPopover, in: windowID), arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         Text(NSFullUserName().isEmpty ? NSUserName() : NSFullUserName())
                             .font(.system(size: 12.5, weight: .semibold))
@@ -411,7 +416,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("IPC Socket & SSH Workspaces")
-                .popover(isPresented: $store.showCloudPopover, arrowEdge: .top) {
+                .popover(isPresented: store.windowBinding(\.showCloudPopover, in: windowID), arrowEdge: .top) {
                     VStack(alignment: .leading, spacing: 6) {
                         HStack(spacing: 6) {
                             Circle().fill(VmuxTheme.green).frame(width: 7, height: 7)
@@ -501,7 +506,7 @@ struct SidebarView: View {
                 }
                 .buttonStyle(.plain)
                 .help("Focus Timer")
-                .popover(isPresented: $store.showFocusTimerPopover, arrowEdge: .top) {
+                .popover(isPresented: store.windowBinding(\.showFocusTimerPopover, in: windowID), arrowEdge: .top) {
                     FocusTimerPopoverView(store: store)
                 }
 
