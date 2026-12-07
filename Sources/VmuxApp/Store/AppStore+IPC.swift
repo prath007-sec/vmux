@@ -171,6 +171,20 @@ extension AppStore {
             setWorkspaceGroup(ws.id, name: request.params["name"])
             return .success(id: request.id, data: .object(["group": ws.groupName.map { .string($0) } ?? .null]))
 
+        case "theme":
+            if let name = request.params["name"], !name.isEmpty {
+                guard let preset = VmuxThemePreset.named(name) else {
+                    let names = VmuxThemePreset.allCases.map(\.rawValue).joined(separator: ", ")
+                    return .failure(id: request.id, error: "Unknown theme. Choose one of: \(names)")
+                }
+                setThemePreset(preset)
+            }
+            return .success(id: request.id, data: .object([
+                "theme": .string(themePreset.rawValue),
+                "light": .bool(themePreset.isLight),
+                "available": .array(VmuxThemePreset.allCases.map { .string($0.rawValue) })
+            ]))
+
         case "agent_overview":
             return .success(id: request.id, data: .array(agentEntries.map(agentEntryJSON)))
 

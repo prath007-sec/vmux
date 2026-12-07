@@ -172,13 +172,13 @@ struct RightSidebarView: View {
 
     private func diffLineTextColor(_ line: String) -> Color {
         if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            return Color(hex: "#8CE99A")
+            return VmuxTheme.palette.isDark ? Color(hex: "#8CE99A") : Color(hex: "#116329")
         }
         if line.hasPrefix("-") && !line.hasPrefix("---") {
-            return Color(hex: "#FFA8A8")
+            return VmuxTheme.palette.isDark ? Color(hex: "#FFA8A8") : Color(hex: "#A40E26")
         }
         if line.hasPrefix("@@") {
-            return Color(hex: "#74C0FC")
+            return VmuxTheme.palette.isDark ? Color(hex: "#74C0FC") : Color(hex: "#0550AE")
         }
         if line.hasPrefix("diff ") || line.hasPrefix("---") || line.hasPrefix("+++") {
             return VmuxTheme.textMuted
@@ -188,13 +188,13 @@ struct RightSidebarView: View {
 
     private func diffLineBgColor(_ line: String) -> Color {
         if line.hasPrefix("+") && !line.hasPrefix("+++") {
-            return Color(hex: "#183320").opacity(0.7)
+            return VmuxTheme.palette.isDark ? Color(hex: "#183320").opacity(0.7) : Color(hex: "#DAFBE1")
         }
         if line.hasPrefix("-") && !line.hasPrefix("---") {
-            return Color(hex: "#381B1E").opacity(0.7)
+            return VmuxTheme.palette.isDark ? Color(hex: "#381B1E").opacity(0.7) : Color(hex: "#FFEBE9")
         }
         if line.hasPrefix("@@") {
-            return Color(hex: "#1A273B").opacity(0.65)
+            return VmuxTheme.palette.isDark ? Color(hex: "#1A273B").opacity(0.65) : Color(hex: "#DDF4FF")
         }
         return Color.clear
     }
@@ -444,7 +444,7 @@ struct RightSidebarView: View {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text("\(msg.from) → \(msg.to)")
                                     .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                                    .foregroundStyle(Color(hex: "#58A6FF"))
+                                    .foregroundStyle(VmuxTheme.link)
                                 Text(msg.body)
                                     .font(.system(size: 11))
                                     .foregroundStyle(VmuxTheme.textPrimary)
@@ -509,7 +509,7 @@ private struct DirectoryBranchView: View {
                             .frame(width: 10)
                         Image(systemName: "folder.fill")
                             .font(.system(size: 11))
-                            .foregroundStyle(Color(hex: "#58A6FF"))
+                            .foregroundStyle(VmuxTheme.link)
                     } else {
                         Spacer().frame(width: 10)
                         Image(systemName: "doc.text")

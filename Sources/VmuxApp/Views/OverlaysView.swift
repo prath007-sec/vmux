@@ -136,11 +136,11 @@ struct CommandPaletteOverlayView: View {
             .frame(width: 520)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(hex: "#1E1E20"))
+                    .fill(VmuxTheme.panelBg)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    .stroke(VmuxTheme.ink.opacity(0.14), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.55), radius: 24, y: 10)
             .padding(.top, 64)
@@ -376,11 +376,11 @@ struct SnippetsOverlayView: View {
             .frame(width: 540)
             .background(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color(hex: "#1E1E20"))
+                    .fill(VmuxTheme.panelBg)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(Color.white.opacity(0.14), lineWidth: 1)
+                    .stroke(VmuxTheme.ink.opacity(0.14), lineWidth: 1)
             )
             .shadow(color: .black.opacity(0.55), radius: 24, y: 10)
             .padding(.top, 64)

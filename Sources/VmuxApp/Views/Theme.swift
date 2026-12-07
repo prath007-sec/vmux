@@ -47,31 +47,50 @@ struct GhosttyUserConfig {
     }
 }
 
+/// Holds the theme in force. It is observable, so any view that reads a `VmuxTheme` colour
+/// is redrawn when the theme changes, without having to be rebuilt.
+@Observable
+final class ThemeState: @unchecked Sendable {
+    var palette = ThemePalette.make(.matteDark)
+}
+
 enum VmuxTheme {
-    // Exact neutral matte dark palette matching cmux screenshot
-    static let sidebarBg = Color(hex: "#1B1B1B")
-    static let titlebarBg = Color(hex: "#171717")
-    static let tabBarBg = Color(hex: "#181818")
-    static let tabActiveBg = Color(hex: "#222222")
-    static let tabHoverBg = Color(hex: "#1E1E1E")
-    static let canvasBg = Color(hex: "#141414")
-    static let rowHoverBg = Color.white.opacity(0.055)
-    static let activeWorkspaceBlue = Color(red: 0.0, green: 0.520, blue: 1.0) // #0085FF
-    static let attentionRing = Color(red: 0.039, green: 0.518, blue: 1.0)     // #0A84FF
-    static let divider = Color.white.opacity(0.09)
-    static let subtleBorder = Color.white.opacity(0.07)
-    static let footerPillBg = Color(hex: "#2A2A2C")
-    static let footerPillBorder = Color.white.opacity(0.10)
+    static let state = ThemeState()
 
-    static let textPrimary = Color.white.opacity(0.90)
-    static let textSecondary = Color.white.opacity(0.58)
-    static let textMuted = Color.white.opacity(0.40)
-    static let iconPrimary = Color.white.opacity(0.72)
-    static let iconSecondary = Color.white.opacity(0.52)
+    /// The theme in force; set by `AppStore.applyTheme`.
+    static var palette: ThemePalette {
+        get { state.palette }
+        set { state.palette = newValue }
+    }
 
-    static let green = Color(hex: "#32D74B")
-    static let amber = Color(hex: "#FFD60A")
-    static let red = Color(hex: "#FF453A")
+    /// White on dark themes, black on light ones: what text and hairlines are tinted from.
+    static var ink: Color { palette.isDark ? .white : .black }
+
+    static var sidebarBg: Color { Color(hex: palette.sidebar) }
+    static var titlebarBg: Color { Color(hex: palette.titlebar) }
+    static var tabBarBg: Color { Color(hex: palette.tabBar) }
+    static var tabActiveBg: Color { Color(hex: palette.tabActive) }
+    static var tabHoverBg: Color { Color(hex: palette.tabHover) }
+    static var canvasBg: Color { Color(hex: palette.canvas) }
+    static var panelBg: Color { Color(hex: palette.panel) }
+    static var rowHoverBg: Color { ink.opacity(palette.isDark ? 0.055 : 0.06) }
+    static var activeWorkspaceBlue: Color { Color(hex: palette.accent) }
+    static var attentionRing: Color { Color(hex: palette.isDark ? "#0A84FF" : palette.accent) }
+    static var divider: Color { ink.opacity(palette.isDark ? 0.09 : 0.12) }
+    static var subtleBorder: Color { ink.opacity(palette.isDark ? 0.07 : 0.10) }
+    static var footerPillBg: Color { Color(hex: palette.pill) }
+    static var footerPillBorder: Color { ink.opacity(0.10) }
+
+    static var textPrimary: Color { ink.opacity(palette.primaryTextOpacity) }
+    static var textSecondary: Color { ink.opacity(palette.secondaryTextOpacity) }
+    static var textMuted: Color { ink.opacity(palette.mutedTextOpacity) }
+    static var iconPrimary: Color { ink.opacity(0.72) }
+    static var iconSecondary: Color { ink.opacity(palette.isDark ? 0.52 : 0.58) }
+
+    static var green: Color { Color(hex: palette.green) }
+    static var amber: Color { Color(hex: palette.amber) }
+    static var red: Color { Color(hex: palette.red) }
+    static var link: Color { Color(hex: palette.link) }
 
     static let titlebarHeight: CGFloat = 38
     static let tabBarHeight: CGFloat = 29

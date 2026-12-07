@@ -249,6 +249,9 @@ struct VmuxCLI {
             command = "capabilities"
         case "shortcuts":
             command = "list_shortcuts"
+        case "theme":
+            command = "theme"
+            if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
         case "agent-status":
             command = "agent_overview"
         case "next-agent":
@@ -570,6 +573,7 @@ struct VmuxCLI {
           vmux browser back | forward | reload | url | eval <javascript>
           vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
           vmux agents
+          vmux theme [name]                 Show or switch the theme (e.g. vmux theme Daylight)
           vmux agent-status                 Every agent in every window, waiting ones first
           vmux next-agent                   Jump to the next agent waiting for input
           vmux msg send --to <role> <body> [--deliver true]

@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VmuxProtocol
 
 struct SettingsSheetView: View {
     @Bindable var store: AppStore
@@ -34,7 +35,7 @@ struct SettingsSheetView: View {
                     settingsCard(title: "APPEARANCE") {
                         VStack(alignment: .leading, spacing: 10) {
                             HStack {
-                                Text("Theme Canvas")
+                                Text("Theme")
                                     .font(.system(size: 12))
                                     .foregroundStyle(VmuxTheme.textPrimary)
                                 Spacer()
@@ -105,6 +106,36 @@ struct SettingsSheetView: View {
                                     .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.divider, lineWidth: 1))
                             }
 
+                            HStack {
+                                Text("Run on Each Notification")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(VmuxTheme.textPrimary)
+                                    .help("A shell command. It gets VMUX_NOTIFICATION_TITLE, _BODY and _SOURCE in its environment.")
+                                Spacer()
+                                TextField("e.g. afplay /System/Library/Sounds/Glass.aiff", text: $store.notificationCommand)
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 12, design: .monospaced))
+                                    .padding(.horizontal, 8)
+                                    .padding(.vertical, 4)
+                                    .frame(width: 260)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.canvasBg))
+                                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(VmuxTheme.divider, lineWidth: 1))
+                            }
+
+                            HStack {
+                                Text("Who May Control vmux")
+                                    .font(.system(size: 12))
+                                    .foregroundStyle(VmuxTheme.textPrimary)
+                                    .help("Which programs may use the vmux command and socket.")
+                                Spacer()
+                                Picker("", selection: $store.socketAccessMode) {
+                                    Text("Any of my programs").tag("sameUser")
+                                    Text("Only programs started in vmux").tag("descendants")
+                                }
+                                .labelsHidden()
+                                .frame(width: 260)
+                            }
+
                             HStack(spacing: 8) {
                                 Button("Install Subagent Skill & Hooks") {
                                     let skillPath = store.installHooksAndSkill()
@@ -167,6 +198,44 @@ struct SettingsSheetView: View {
                         }
                     }
 
+                    settingsCard(title: "KEYBOARD SHORTCUTS") {
+                        let conflicts = ShortcutResolver.conflicts(defaults: ShortcutCatalog.defaults, overrides: store.shortcutOverrides)
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Type a shortcut such as cmd+shift+t. Leave a field empty for the default; type none to remove the shortcut.")
+                                .font(.system(size: 10.5))
+                                .foregroundStyle(VmuxTheme.textMuted)
+                            ForEach(ShortcutCatalog.all, id: \.id) { entry in
+                                let override = store.shortcutOverrides[entry.id]
+                                let invalid = override.map { !$0.isEmpty && ShortcutSpec.parse($0) == nil } ?? false
+                                let clash = conflicts[entry.id] != nil
+                                HStack {
+                                    Text(entry.title)
+                                        .font(.system(size: 11.5))
+                                        .foregroundStyle(VmuxTheme.textPrimary)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    if invalid || clash {
+                                        Text(invalid ? "not a shortcut" : "already used")
+                                            .font(.system(size: 10))
+                                            .foregroundStyle(VmuxTheme.red)
+                                    }
+                                    TextField(entry.defaultText, text: Binding(
+                                        get: { override.map { $0.isEmpty ? "none" : $0 } ?? "" },
+                                        set: { store.setShortcutOverride(entry.id, text: $0 == "none" ? " " : $0, keepEmpty: $0 == "none") }
+                                    ))
+                                    .textFieldStyle(.plain)
+                                    .font(.system(size: 11.5, design: .monospaced))
+                                    .padding(.horizontal, 7)
+                                    .padding(.vertical, 3)
+                                    .frame(width: 150)
+                                    .background(RoundedRectangle(cornerRadius: 5).fill(VmuxTheme.canvasBg))
+                                    .overlay(RoundedRectangle(cornerRadius: 5).stroke(invalid || clash ? VmuxTheme.red : VmuxTheme.divider, lineWidth: 1))
+                                    .accessibilityLabel("Shortcut for \(entry.title)")
+                                }
+                            }
+                        }
+                    }
+
                     settingsCard(title: "CUSTOM CONFIG (vmux.json)") {
                         HStack(spacing: 8) {
                             Button("Open ~/.config/vmux/vmux.json") {
@@ -189,8 +258,10 @@ struct SettingsSheetView: View {
                 .padding(16)
             }
         }
-        .frame(width: 520, height: 500)
+        .frame(width: 560, height: 560)
         .background(VmuxTheme.sidebarBg)
+        .preferredColorScheme(VmuxTheme.palette.isDark ? .dark : .light)
+        .onChange(of: store.settingsFingerprint) { _, _ in store.saveSettings() }
     }
 
     private func settingsCard<Content: View>(title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -202,7 +273,7 @@ struct SettingsSheetView: View {
             content()
                 .padding(12)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(RoundedRectangle(cornerRadius: 8).fill(Color.white.opacity(0.035)))
+                .background(RoundedRectangle(cornerRadius: 8).fill(VmuxTheme.ink.opacity(0.035)))
                 .overlay(RoundedRectangle(cornerRadius: 8).stroke(VmuxTheme.divider, lineWidth: 1))
         }
     }

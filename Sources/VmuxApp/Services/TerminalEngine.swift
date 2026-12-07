@@ -15,6 +15,8 @@ protocol TerminalEngine: AnyObject {
     /// The view to place in the pane.
     var hostView: NSView { get }
     var backgroundColor: NSColor { get set }
+    /// Repaints the terminal in a theme's colours.
+    func applyColors(_ palette: ThemePalette)
     /// The shell's process ID, once it has started.
     var shellPID: pid_t? { get }
 
@@ -116,4 +118,8 @@ enum TerminalEngineFactory {
             )
         }
     }
+}
+
+extension TerminalEngine {
+    func applyColors(_ palette: ThemePalette) {}
 }
