@@ -269,6 +269,17 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
             envDict["ZDOTDIR"] = shimDir.path
         }
 
+        if URL(fileURLWithPath: shell).lastPathComponent == "fish",
+           let configHome = Self.ensureFishIntegrationConfigHome() {
+            // fish reads <XDG_CONFIG_HOME>/fish/config.fish; ours reports to the app and then
+            // loads the user's real configuration.
+            if let original = envDict["XDG_CONFIG_HOME"], !original.isEmpty {
+                envDict["VMUX_FISH_CONFIG_HOME"] = original
+                envDict["VMUX_FISH_HAD_XDG_CONFIG_HOME"] = "1"
+            }
+            envDict["XDG_CONFIG_HOME"] = configHome.path
+        }
+
         let existingPath = envDict["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         let resBinDir = (Bundle.main.resourceURL?.appendingPathComponent("bin").path) ?? ""
         let macosDir = (Bundle.main.executableURL?.deletingLastPathComponent().path) ?? ""
@@ -542,6 +553,18 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
             [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
             """)
         ]
+    }
+
+    static func ensureFishIntegrationConfigHome() -> URL? {
+        let home = VmuxPaths.fishIntegrationConfigHome
+        let dir = home.appendingPathComponent("fish", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            try ShellIntegrationScripts.fishConfig.write(to: dir.appendingPathComponent("config.fish"), atomically: true, encoding: .utf8)
+            return home
+        } catch {
+            return nil
+        }
     }
 
     static func ensureBashIntegrationFile() -> URL? {

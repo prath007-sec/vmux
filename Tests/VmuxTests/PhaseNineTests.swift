@@ -61,3 +61,66 @@ import VmuxProtocol
         #expect(reports.first?.cwd.map { ($0 as NSString).resolvingSymlinksInPath } == (home as NSString).resolvingSymlinksInPath)
     }
 }
+
+@Suite(.serialized) struct FishIntegrationTests {
+    static let fish = ["/opt/homebrew/bin/fish", "/usr/local/bin/fish", "/usr/bin/fish"]
+        .first { FileManager.default.isExecutableFile(atPath: $0) }
+
+    /// Runs a real interactive fish with the generated config and the built CLI.
+    @Test(.enabled(if: FishIntegrationTests.fish != nil)) func fishReportsAndStillLoadsTheUsersConfig() async throws {
+        let root = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let cli = root.appendingPathComponent(".build/debug/vmux-cli").path
+        try #require(FileManager.default.isExecutableFile(atPath: cli))
+
+        let socket = TestSocket.tempPath()
+        let captured = ZshReportingTests.Captured()
+        let server = VmuxSocketServer(socketPath: socket) { req in
+            captured.add(req)
+            return .success(id: req.id)
+        }
+        try server.start()
+        defer { server.stop(); TestSocket.cleanUp(socket) }
+
+        let base = (socket as NSString).deletingLastPathComponent
+        let home = base + "/home"
+        try FileManager.default.createDirectory(atPath: home + "/.config/fish", withIntermediateDirectories: true)
+        try "set -gx FROM_USER_CONFIG yes\n".write(toFile: home + "/.config/fish/config.fish", atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(atPath: base + "/vmux-config/fish", withIntermediateDirectories: true)
+        try ShellIntegrationScripts.fishConfig.write(toFile: base + "/vmux-config/fish/config.fish", atomically: true, encoding: .utf8)
+        let surface = UUID().uuidString
+
+        let proc = Process()
+        // fish only raises its prompt and command events when it has a terminal.
+        proc.executableURL = URL(fileURLWithPath: "/usr/bin/script")
+        proc.arguments = ["-q", "/dev/null", FishIntegrationTests.fish!, "-i"]
+        proc.environment = [
+            "HOME": home, "PATH": "/usr/bin:/bin", "XDG_CONFIG_HOME": base + "/vmux-config",
+            "VMUX_SOCKET_PATH": socket, "VMUX_SURFACE_ID": surface, "VMUX_CLI_PATH": cli, "TERM": "xterm"
+        ]
+        proc.currentDirectoryURL = URL(fileURLWithPath: home)
+        let input = Pipe(), output = Pipe()
+        proc.standardInput = input
+        proc.standardOutput = output
+        proc.standardError = Pipe()
+        try proc.run()
+        let reader = Task.detached { String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }
+        try await Task.sleep(nanoseconds: 1_000_000_000)
+        input.fileHandleForWriting.write(Data("echo \"user=$FROM_USER_CONFIG xdg=<$XDG_CONFIG_HOME>\"; false\n".utf8))
+        try await Task.sleep(nanoseconds: 700_000_000)
+        input.fileHandleForWriting.write(Data("exit\n".utf8))
+        try await Task.sleep(nanoseconds: 500_000_000)
+        input.fileHandleForWriting.closeFile()
+        proc.waitUntilExit()
+        let out = await reader.value
+        #expect(out.contains("user=yes xdg=<>"), "the user's config.fish is loaded and XDG_CONFIG_HOME put back")
+
+        let deadline = Date().addingTimeInterval(3)
+        while captured.all.count < 2, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        let reports = captured.all.compactMap { ShellReport(params: $0.params) }
+        #expect(reports.allSatisfy { $0.surfaceID.uuidString == surface })
+        #expect(reports.first?.event == .prompt)
+        #expect(reports.contains { $0.event == .command })
+        #expect(reports.contains { $0.event == .prompt && $0.exitCode == 1 }, "the failing command's status is reported")
+    }
+}
