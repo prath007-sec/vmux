@@ -1,7 +1,6 @@
 import AppKit
 import SwiftUI
 import VmuxProtocol
-import SwiftTerm
 import WebKit
 
 struct SplitContainerView: View {
@@ -551,7 +550,7 @@ private struct SurfaceContentView: View {
 
 final class TerminalBackdropNSView: NSView {
     var fillColor: NSColor = NSColor.fromHex("#141414")
-    weak var hostedTerminalView: TerminalView?
+    weak var hostedTerminalView: NSView?
     var isDismantled: Bool = false
     var onFilesDropped: (([URL]) -> Void)?
     var isDropHighlighted: Bool = false {
@@ -641,12 +640,12 @@ final class TerminalBackdropNSView: NSView {
 }
 
 struct TerminalHostView: NSViewRepresentable {
-    let controller: TerminalPaneController
+    let controller: any TerminalEngine
     let expectedPaneID: UUID
 
     func makeNSView(context: Context) -> TerminalBackdropNSView {
-        let tv = controller.terminalView
-        let bg = tv.nativeBackgroundColor.withAlphaComponent(1.0)
+        let tv = controller.hostView
+        let bg = controller.backgroundColor.withAlphaComponent(1.0)
         let container = TerminalBackdropNSView(frame: .zero)
         container.clipsToBounds = true
         container.fillColor = bg
@@ -663,8 +662,8 @@ struct TerminalHostView: NSViewRepresentable {
 
     func updateNSView(_ nsView: TerminalBackdropNSView, context: Context) {
         guard !nsView.isDismantled, controller.paneID == expectedPaneID else { return }
-        let tv = controller.terminalView
-        let bg = tv.nativeBackgroundColor.withAlphaComponent(1.0)
+        let tv = controller.hostView
+        let bg = controller.backgroundColor.withAlphaComponent(1.0)
         nsView.fillColor = bg
         nsView.layer?.backgroundColor = bg.cgColor
         nsView.onFilesDropped = { [weak controller] urls in
@@ -685,7 +684,7 @@ struct TerminalHostView: NSViewRepresentable {
         nsView.hostedTerminalView = nil
     }
 
-    private func attachTerminal(_ terminalView: TerminalView, to container: TerminalBackdropNSView) {
+    private func attachTerminal(_ terminalView: NSView, to container: TerminalBackdropNSView) {
         container.hostedTerminalView = terminalView
         terminalView.removeFromSuperview()
         terminalView.translatesAutoresizingMaskIntoConstraints = true

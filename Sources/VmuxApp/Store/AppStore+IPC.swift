@@ -121,7 +121,8 @@ extension AppStore {
                                    "boot_id": .string(VmuxEventBus.shared.bootID),
                                    "latest_seq": .int(Int(VmuxEventBus.shared.latestSeq))]),
                 "access": .string(VmuxSocketServer.accessMode.rawValue),
-                "persistent_connections": .bool(true)
+                "persistent_connections": .bool(true),
+                "terminal_engine": .string(terminalEngineKind.rawValue)
             ]))
 
         case "set_status":
@@ -218,10 +219,10 @@ extension AppStore {
                         let viewW: Int
                         let viewH: Int
                         if s.kind == .terminal, let term = terminalControllers[sid] {
-                            viewInWindow = term.terminalView.window != nil
-                            isFirstResponder = (term.terminalView.window?.firstResponder === term.terminalView)
-                            viewW = Int(term.terminalView.bounds.width)
-                            viewH = Int(term.terminalView.bounds.height)
+                            viewInWindow = term.isInWindow
+                            isFirstResponder = term.isFirstResponder
+                            viewW = Int(term.hostView.bounds.width)
+                            viewH = Int(term.hostView.bounds.height)
                         } else if s.kind == .browser, let browser = browserControllers[sid] {
                             viewInWindow = browser.webView.window != nil
                             isFirstResponder = (browser.webView.window?.firstResponder === browser.webView)
@@ -910,7 +911,7 @@ extension AppStore {
                     "surface_id": .string(run.surfaceID.uuidString),
                     "surface_ref": surf.map { .string("surface:\($0.shortNumber)") } ?? .null,
                     "running": .bool(surf?.isProcessRunning ?? false),
-                    "in_window": .bool(term?.terminalView.window != nil),
+                    "in_window": .bool(term?.isInWindow ?? false),
                     "last_output": .string(surf?.lastOutputLine ?? ""),
                     "cwd": .string(surf?.cwd ?? "")
                 ])

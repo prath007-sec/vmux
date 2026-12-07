@@ -77,7 +77,8 @@ final class OutputRingBuffer: @unchecked Sendable {
 }
 
 @MainActor
-final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcessDelegate {
+/// The SwiftTerm terminal engine.
+final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelegate, LocalProcessDelegate {
     let surfaceID: UUID
     let surfaceShortNumber: Int
     /// Shortest command, in seconds, that raises a "finished" notification in new panes.
@@ -330,6 +331,32 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 self?.sendText(cmd + "\n")
             }
         }
+    }
+
+    // MARK: - TerminalEngine
+
+    var hostView: NSView { terminalView }
+
+    var backgroundColor: NSColor {
+        get { terminalView.nativeBackgroundColor }
+        set { terminalView.nativeBackgroundColor = newValue }
+    }
+
+    func search(_ query: String, forward: Bool, restart: Bool) -> TerminalSearchResult {
+        // Every match is highlighted, and the view scrolls to the one selected.
+        terminalView.highlightsAllSearchMatches = true
+        if restart {
+            terminalView.clearSearch()
+        }
+        // A new search starts from the most recent output and works backwards.
+        let found = (forward && !restart) ? terminalView.findNext(query) : terminalView.findPrevious(query)
+        guard found else { return .none }
+        let summary = terminalView.searchMatchSummary(query)
+        return TerminalSearchResult(found: true, current: summary.index, total: summary.total)
+    }
+
+    func clearSearch() {
+        terminalView.clearSearch()
     }
 
     func respawn(cwd: String? = nil, command: String, extraEnv: [String: String] = [:]) {

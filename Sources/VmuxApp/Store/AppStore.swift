@@ -153,7 +153,9 @@ final class AppStore {
     let ghosttyConfig = GhosttyUserConfig.load()
 
     @ObservationIgnored
-    var terminalControllers: [UUID: TerminalPaneController] = [:]
+    var terminalControllers: [UUID: any TerminalEngine] = [:]
+    /// The engine new terminal panes are created with (`terminalEngine` in the config).
+    var terminalEngineKind: TerminalEngineKind = .fallback
 
     @ObservationIgnored
     var browserControllers: [UUID: BrowserPaneController] = [:]
@@ -254,7 +256,7 @@ final class AppStore {
 
     // MARK: - Controller Accessors
 
-    func terminalController(for surfaceID: UUID) -> TerminalPaneController? {
+    func terminalController(for surfaceID: UUID) -> (any TerminalEngine)? {
         terminalControllers[surfaceID]
     }
 
@@ -811,7 +813,7 @@ final class AppStore {
     func closeFindBar() {
         showFindBar = false
         if let surf = focusedSurface, let term = terminalControllers[surf.id] {
-            term.terminalView.clearSearch()
+            term.clearSearch()
         }
         findMatchCount = 0
         findPreviewLine = ""
@@ -841,25 +843,11 @@ final class AppStore {
             return
         }
         guard let term = terminalControllers[surf.id] else { return }
-        // Search the terminal itself, scrollback included: every match is highlighted and
-        // the view scrolls to the one selected.
-        let view = term.terminalView
-        view.highlightsAllSearchMatches = true
-        if resetIndex {
-            view.clearSearch()
-        }
-        // A new search starts from the most recent output and works backwards.
-        let found = (forward && !resetIndex) ? view.findNext(q) : view.findPrevious(q)
-        guard found else {
-            findMatchCount = 0
-            findCurrentIndex = 0
-            findPreviewLine = "No matches"
-            return
-        }
-        let summary = view.searchMatchSummary(q)
-        findMatchCount = summary.total
-        findCurrentIndex = summary.index
-        findPreviewLine = ""
+        // Search the terminal itself, scrollback included.
+        let result = term.search(q, forward: forward, restart: resetIndex)
+        findMatchCount = result.total
+        findCurrentIndex = result.current
+        findPreviewLine = result.found ? "" : "No matches"
     }
 
     // MARK: - Workspace order and groups
@@ -1571,13 +1559,18 @@ final class AppStore {
         }
         globalUserCommands = cfg.commands ?? []
         shortcutOverrides = cfg.shortcuts ?? [:]
+        let engine = TerminalEngineKind.resolve(cfg.terminalEngine)
+        terminalEngineKind = engine.kind
+        if let warning = engine.warning {
+            recordEvent("config.warning", detail: warning)
+        }
     }
 
     func setThemePreset(_ preset: VmuxThemePreset) {
         themePreset = preset
         let bg = NSColor.fromHex(preset == .matteDark ? ghosttyConfig.backgroundHex : preset.canvasHex)
         for controller in terminalControllers.values {
-            controller.terminalView.nativeBackgroundColor = bg.withAlphaComponent(0.999)
+            controller.backgroundColor = bg.withAlphaComponent(0.999)
             controller.refreshSizeAndDisplay()
         }
     }
@@ -2400,7 +2393,7 @@ final class AppStore {
         workspaceID: UUID,
         restoredScrollback: String? = nil
     ) {
-        let controller = TerminalPaneController(
+        let controller = TerminalEngineFactory.make(terminalEngineKind, TerminalEngineRequest(
             surfaceID: surface.id,
             surfaceShortNumber: surface.shortNumber,
             paneID: paneID,
@@ -2409,7 +2402,7 @@ final class AppStore {
             ghosttyConfig: ghosttyConfig,
             customCommand: surface.customCommand,
             restoredScrollback: restoredScrollback
-        )
+        ))
         controller.onTitleChange = { [weak self] title in
             self?.surfaces[surface.id]?.terminalTitle = title
         }
