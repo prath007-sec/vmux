@@ -12,6 +12,16 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var agentCommand: String?
     var autoResumeAgents: Bool?
     var notifyMinSeconds: Int?
+    /// Shell command run for each notification that raises a banner. It receives
+    /// VMUX_NOTIFICATION_TITLE, _BODY and _SOURCE in its environment.
+    var notificationCommand: String?
+    /// "sameUser" (default) or "descendants": who may use the control socket.
+    var socketAccess: String?
+    /// Menu shortcuts by action id, e.g. {"new-terminal-tab": "cmd+shift+t", "toggle-sidebar": ""}.
+    /// An empty value removes the shortcut. `vmux shortcuts` lists the ids.
+    var shortcuts: [String: String]?
+    /// Which terminal engine new panes use. Only "swiftterm" exists today.
+    var terminalEngine: String?
     var defaultBrowserURL: String?
     var defaultSSHTransport: String?
     var commands: [VmuxProjectCommand]?
@@ -47,7 +57,7 @@ enum VmuxThemePreset: String, CaseIterable, Codable, Sendable {
 
 enum VmuxConfigService {
     static var globalConfigURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/vmux/vmux.json")
+        VmuxPaths.globalConfigFile
     }
 
     static func loadGlobalConfig() -> VmuxUserConfigFile {

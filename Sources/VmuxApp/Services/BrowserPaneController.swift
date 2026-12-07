@@ -63,7 +63,7 @@ private final class WeakScriptMessageHandler: NSObject, WKScriptMessageHandler {
 
 @MainActor
 @Observable
-final class BrowserPaneController: NSObject, WKNavigationDelegate {
+final class BrowserPaneController: NSObject, WKNavigationDelegate, WKUIDelegate {
     let surfaceID: UUID
     var paneID: UUID
     let webView: WKWebView
@@ -81,16 +81,40 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
 
     var onMetadataChange: ((String, String) -> Void)?
     var onFocusRequest: (() -> Void)?
+    /// Called when the page asks for a new window (a link with a target, `window.open`).
+    var onOpenInNewTab: ((String) -> Void)?
+
+    /// The profile whose cookies and storage this pane uses; nil is the shared default.
+    let profile: String?
+
+    struct DialogAnswer: Equatable {
+        var accept: Bool
+        var text: String?
+    }
+
+    struct DialogRecord: Equatable {
+        var kind: String
+        var message: String
+        var answer: String
+    }
+
+    /// Answers queued by automation for the next dialogs the page raises, in order.
+    var queuedDialogAnswers: [DialogAnswer] = []
+    private(set) var lastDialog: DialogRecord?
 
     private var messageProxy: WeakScriptMessageHandler?
 
-    init(surfaceID: UUID, paneID: UUID, initialURL: String = "https://www.google.com") {
+    init(surfaceID: UUID, paneID: UUID, initialURL: String = "https://www.google.com", profile: String? = nil) {
         self.surfaceID = surfaceID
         self.paneID = paneID
+        self.profile = BrowserProfile.isDefault(profile) ? nil : profile
         self.currentURL = initialURL
         self.urlDraft = initialURL
 
         let config = WKWebViewConfiguration()
+        if let profile = self.profile {
+            config.websiteDataStore = WKWebsiteDataStore(forIdentifier: BrowserProfile.identifier(for: profile))
+        }
         config.preferences.setValue(true, forKey: "developerExtrasEnabled")
         let ucc = WKUserContentController()
         let observerScript = WKUserScript(
@@ -115,6 +139,7 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
         }
 
         webView.navigationDelegate = self
+        webView.uiDelegate = self
         webView.allowsBackForwardNavigationGestures = true
         navigate(to: initialURL)
     }
@@ -161,6 +186,9 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
         guard let url = URL(string: normalized) else { return }
         currentURL = normalized
         urlDraft = normalized
+        // Marked now, not when WebKit reports the start, so `wait --load` right after an
+        // `open` cannot be satisfied by the page that is about to be replaced.
+        isLoading = true
         webView.load(URLRequest(url: url))
     }
 
@@ -187,81 +215,105 @@ final class BrowserPaneController: NSObject, WKNavigationDelegate {
     // MARK: - agent-browser DOM Automation
 
     func domSnapshot() async throws -> String {
-        let js = """
-        (function() {
-            const els = document.querySelectorAll('a, button, input, textarea, select, [role="button"], [role="link"], [role="textbox"], h1, h2, h3');
-            let lines = [];
-            let idx = 1;
-            for (const el of els) {
-                const rect = el.getBoundingClientRect();
-                if (rect.width === 0 && rect.height === 0) continue;
-                const ref = 'e' + idx;
-                idx++;
-                el.setAttribute('data-vmux-ref', ref);
-                const tag = el.tagName.toLowerCase();
-                const role = el.getAttribute('role') || tag;
-                const rawText = (el.innerText || el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('name') || '').replace(/\\s+/g, ' ').trim().slice(0, 72);
-                const val = (typeof el.value === 'string' && el.value.length > 0) ? (' value="' + el.value.slice(0, 48) + '"') : '';
-                const href = (tag === 'a' && el.getAttribute('href')) ? (' href="' + el.getAttribute('href').slice(0, 64) + '"') : '';
-                lines.push('@' + ref + ' [' + role + '] "' + rawText.replace(/"/g, "'") + '"' + val + href);
-                if (idx > 150) break;
-            }
-            return lines.join('\\n');
-        })()
-        """
-        return try await evaluateJavaScript(js)
+        try await evaluateJavaScript(BrowserScripts.snapshot)
     }
 
     func clickElement(_ target: String) async throws -> String {
-        let escaped = Self.jsSingleQuoteEscape(target)
-        let js = """
-        (function() {
-            const raw = '\(escaped)';
-            const sel = raw.startsWith('@') ? ('[data-vmux-ref="' + raw.slice(1) + '"]') : raw;
-            const el = document.querySelector(sel);
-            if (!el) return 'NOT_FOUND:' + raw;
-            el.scrollIntoView({ block: 'center', inline: 'center' });
-            el.focus();
-            el.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, cancelable: true }));
-            el.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, cancelable: true }));
-            el.click();
-            return 'CLICKED:' + raw;
-        })()
-        """
-        return try await evaluateJavaScript(js)
+        try await evaluateJavaScript(BrowserScripts.click(target))
     }
 
     func fillElement(_ target: String, value: String) async throws -> String {
-        let escTarget = Self.jsSingleQuoteEscape(target)
-        let escValue = Self.jsSingleQuoteEscape(value)
-        let js = """
-        (function() {
-            const raw = '\(escTarget)';
-            const val = '\(escValue)';
-            const sel = raw.startsWith('@') ? ('[data-vmux-ref="' + raw.slice(1) + '"]') : raw;
-            const el = document.querySelector(sel);
-            if (!el) return 'NOT_FOUND:' + raw;
-            el.scrollIntoView({ block: 'center', inline: 'center' });
-            el.focus();
-            if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement) {
-                const proto = el.tagName === 'TEXTAREA' ? window.HTMLTextAreaElement.prototype : window.HTMLInputElement.prototype;
-                const desc = proto ? Object.getOwnPropertyDescriptor(proto, 'value') : null;
-                if (desc && desc.set) {
-                    desc.set.call(el, val);
-                } else {
-                    el.value = val;
-                }
-            } else if (el.isContentEditable) {
-                el.textContent = val;
-            } else {
-                el.value = val;
+        try await evaluateJavaScript(BrowserScripts.fill(target, value: value))
+    }
+
+    /// Polls until the condition holds or the time runs out.
+    /// - Returns: true if it held; false on timeout.
+    func wait(for condition: BrowserScripts.WaitCondition, timeout: TimeInterval) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        let script = BrowserScripts.check(condition)
+        while true {
+            // A page that is mid-navigation can reject scripts; that just means "not yet".
+            let loaded = condition == .load ? !isLoading : true
+            if loaded, let result = try? await webView.evaluateJavaScript(script), (result as? Bool) == true {
+                return true
             }
-            el.dispatchEvent(new Event('input', { bubbles: true }));
-            el.dispatchEvent(new Event('change', { bubbles: true }));
-            return 'FILLED:' + raw;
-        })()
-        """
-        return try await evaluateJavaScript(js)
+            if Date() >= deadline { return false }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+    }
+
+    // MARK: - WKUIDelegate: new windows and dialogs
+
+    func webView(
+        _ webView: WKWebView,
+        createWebViewWith configuration: WKWebViewConfiguration,
+        for navigationAction: WKNavigationAction,
+        windowFeatures: WKWindowFeatures
+    ) -> WKWebView? {
+        guard let url = navigationAction.request.url else { return nil }
+        if let onOpenInNewTab {
+            onOpenInNewTab(url.absoluteString)
+        } else {
+            webView.load(navigationAction.request)
+        }
+        return nil
+    }
+
+    /// Answers a dialog from the automation queue if one is waiting; otherwise asks the user.
+    private func resolveDialog(
+        kind: String,
+        message: String,
+        defaultText: String?,
+        completion: @escaping (DialogAnswer) -> Void
+    ) {
+        func finish(_ answer: DialogAnswer) {
+            lastDialog = DialogRecord(kind: kind, message: String(message.prefix(500)), answer: answer.accept ? "accepted" : "dismissed")
+            completion(answer)
+        }
+        if !queuedDialogAnswers.isEmpty {
+            finish(queuedDialogAnswers.removeFirst())
+            return
+        }
+        guard let window = webView.window else {
+            // Not on screen, so nobody can answer: alerts are acknowledged, questions declined.
+            finish(DialogAnswer(accept: kind == "alert", text: nil))
+            return
+        }
+        let alert = NSAlert()
+        alert.messageText = webView.url?.host ?? "This page says"
+        alert.informativeText = message
+        alert.addButton(withTitle: "OK")
+        var field: NSTextField?
+        if kind != "alert" {
+            alert.addButton(withTitle: "Cancel")
+        }
+        if kind == "prompt" {
+            let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
+            input.stringValue = defaultText ?? ""
+            alert.accessoryView = input
+            field = input
+        }
+        alert.beginSheetModal(for: window) { response in
+            let accepted = response == .alertFirstButtonReturn
+            finish(DialogAnswer(accept: accepted, text: accepted ? field?.stringValue : nil))
+        }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptAlertPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping () -> Void) {
+        resolveDialog(kind: "alert", message: message, defaultText: nil) { _ in completionHandler() }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptConfirmPanelWithMessage message: String,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (Bool) -> Void) {
+        resolveDialog(kind: "confirm", message: message, defaultText: nil) { completionHandler($0.accept) }
+    }
+
+    func webView(_ webView: WKWebView, runJavaScriptTextInputPanelWithPrompt prompt: String, defaultText: String?,
+                 initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping (String?) -> Void) {
+        resolveDialog(kind: "prompt", message: prompt, defaultText: defaultText) { answer in
+            completionHandler(answer.accept ? (answer.text ?? defaultText ?? "") : nil)
+        }
     }
 
     func capturePNG(to path: String) async throws {

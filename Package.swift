@@ -12,7 +12,7 @@ let package = Package(
         .library(name: "VmuxProtocol", targets: ["VmuxProtocol"])
     ],
     dependencies: [
-        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.2.0")
+        .package(url: "https://github.com/migueldeicaza/SwiftTerm.git", from: "1.99.5")
     ],
     targets: [
         .target(

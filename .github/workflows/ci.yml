@@ -2,12 +2,13 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, foundations]
   pull_request:
 
 jobs:
   build-and-test:
-    runs-on: macos-15
+    # SwiftTerm 1.99 needs Swift 6.2 or later, which the macos-15 image does not have.
+    runs-on: macos-26
     steps:
       - uses: actions/checkout@v4
       - name: Swift version

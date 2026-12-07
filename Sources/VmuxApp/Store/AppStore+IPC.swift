@@ -51,6 +51,193 @@ extension AppStore {
             }
             return .success(id: request.id)
 
+        case AgentHookEvent.command:
+            guard let event = AgentHookEvent(params: request.params) else {
+                return .failure(id: request.id, error: "Malformed agent event")
+            }
+            guard applyAgentEvent(event) else {
+                return .failure(id: request.id, error: "Unknown surface")
+            }
+            return .success(id: request.id)
+
+        case "find":
+            // Searches the focused pane, as the find bar does, and reports where it landed.
+            if request.params["close"] == "true" {
+                closeFindBar()
+                return .success(id: request.id)
+            }
+            let previous = findQuery
+            if let query = request.params["query"] { findQuery = query }
+            guard !findQuery.trimmingCharacters(in: .whitespaces).isEmpty else {
+                return .failure(id: request.id, error: "Missing query")
+            }
+            let isNewSearch = !showFindBar || findQuery != previous
+            showFindBar = true
+            runFindSearch(forward: request.params["direction"] != "previous", resetIndex: isNewSearch)
+            return .success(id: request.id, data: .object([
+                "query": .string(findQuery), "matches": .int(findMatchCount), "current": .int(findCurrentIndex)
+            ]))
+
+        case "list_windows":
+            let entries: [JSONValue] = windowLayout.windowIDs.enumerated().map { index, id in
+                .object([
+                    "ref": .string("window:\(index + 1)"),
+                    "id": .string(id.uuidString),
+                    "active": .bool(id == activeWindowID),
+                    "open": .bool(windowRefs[id] != nil),
+                    "selected_workspace": selectedWorkspace(in: id).map { .string("workspace:\($0.shortNumber)") } ?? .null,
+                    "workspaces": .array(workspaces(in: id).map { .string("workspace:\($0.shortNumber)") })
+                ])
+            }
+            return .success(id: request.id, data: .array(entries))
+
+        case "new_window":
+            let id = newWindow(cwd: request.params["cwd"])
+            return .success(id: request.id, data: .object([
+                "window": .string("window:\(windowLayout.number(of: id) ?? 0)"),
+                "workspace": selectedWorkspace(in: id).map { .string("workspace:\($0.shortNumber)") } ?? .null
+            ]))
+
+        case "move_workspace_to_window":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let raw = request.params["window"] ?? ""
+            if raw == "new" {
+                guard let id = moveWorkspaceToNewWindow(ws.id) else {
+                    return .failure(id: request.id, error: "Invalid move: the workspace is already alone in its window")
+                }
+                return .success(id: request.id, data: .object(["window": .string("window:\(windowLayout.number(of: id) ?? 0)")]))
+            }
+            guard !raw.isEmpty, let target = resolveWindow(raw) else {
+                return .failure(id: request.id, error: "Window not found; give window:N or new")
+            }
+            moveWorkspace(ws.id, toWindow: target)
+            return .success(id: request.id, data: .object(["window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 0)")]))
+
+        case "focus_window":
+            guard let raw = request.params["window"], let id = resolveWindow(raw) else {
+                return .failure(id: request.id, error: "Window not found")
+            }
+            focusWindow(id)
+            return .success(id: request.id)
+
+        case "close_window":
+            guard let id = resolveWindow(request.params["window"]) else {
+                return .failure(id: request.id, error: "Window not found")
+            }
+            guard closeWindow(id) else {
+                return .failure(id: request.id, error: "Invalid: the last window cannot be closed this way")
+            }
+            return .success(id: request.id)
+
+        case "move_workspace":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let from = workspaces.firstIndex(where: { $0.id == ws.id }) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            // Positions count the workspaces of the same window, as the sidebar shows them.
+            let siblings = workspaces(in: windowID(of: ws.id))
+            guard let to = request.params["to"],
+                  let current = siblings.firstIndex(where: { $0.id == ws.id }),
+                  let index = WorkspaceOrder.targetIndex(for: to, current: current, count: siblings.count),
+                  let target = workspaces.firstIndex(where: { $0.id == siblings[index].id }) else {
+                return .failure(id: request.id, error: "Missing or invalid 'to': a position, first, last, up or down")
+            }
+            _ = from
+            moveWorkspace(ws.id, toIndex: target)
+            return .success(id: request.id, data: .object(["index": .int(index + 1)]))
+
+        case "set_group":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            setWorkspaceGroup(ws.id, name: request.params["name"])
+            return .success(id: request.id, data: .object(["group": ws.groupName.map { .string($0) } ?? .null]))
+
+        case "list_shortcuts":
+            let conflicts = ShortcutResolver.conflicts(defaults: ShortcutCatalog.defaults, overrides: shortcutOverrides)
+            let entries: [JSONValue] = ShortcutCatalog.all.map { entry in
+                let current = ShortcutResolver.resolve(id: entry.id, defaultText: entry.defaultText, overrides: shortcutOverrides)
+                return .object([
+                    "id": .string(entry.id),
+                    "title": .string(entry.title),
+                    "default": .string(entry.defaultText),
+                    "shortcut": current.map { .string($0.text) } ?? .null,
+                    "conflict": .bool(current.map { conflicts[$0.text] != nil } ?? false)
+                ])
+            }
+            return .success(id: request.id, data: .object([
+                "shortcuts": .array(entries),
+                "unknown_ids": .array(ShortcutResolver.unknownIDs(defaults: ShortcutCatalog.defaults, overrides: shortcutOverrides).map { .string($0) })
+            ]))
+
+        case "capabilities":
+            return .success(id: request.id, data: .object([
+                "protocols": .array([.int(1), .int(2)]),
+                "events": .object(["protocol": .string("vmux-events"), "version": .int(1),
+                                   "boot_id": .string(VmuxEventBus.shared.bootID),
+                                   "latest_seq": .int(Int(VmuxEventBus.shared.latestSeq))]),
+                "access": .string(VmuxSocketServer.accessMode.rawValue),
+                "persistent_connections": .bool(true),
+                "terminal_engine": .string(terminalEngineKind.rawValue)
+            ]))
+
+        case "set_status":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let key = request.params["key"], !key.isEmpty else {
+                return .failure(id: request.id, error: "Missing key")
+            }
+            ws.statusEntries[key] = String((request.params["value"] ?? "").prefix(80))
+            VmuxEventBus.shared.publish("sidebar.status.updated", workspaceID: ws.id, payload: ["key": key])
+            return .success(id: request.id)
+
+        case "clear_status":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            if let key = request.params["key"], !key.isEmpty {
+                ws.statusEntries.removeValue(forKey: key)
+            } else {
+                ws.statusEntries.removeAll()
+            }
+            VmuxEventBus.shared.publish("sidebar.status.cleared", workspaceID: ws.id)
+            return .success(id: request.id)
+
+        case "set_progress":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let raw = request.params["value"], let value = Double(raw), value.isFinite else {
+                return .failure(id: request.id, error: "Missing or invalid value (expected 0 to 1)")
+            }
+            ws.progress = min(max(value, 0), 1)
+            ws.progressLabel = request.params["label"].flatMap { $0.isEmpty ? nil : String($0.prefix(40)) }
+            VmuxEventBus.shared.publish("sidebar.progress.updated", workspaceID: ws.id, payload: ["value": "\(ws.progress ?? 0)"])
+            return .success(id: request.id)
+
+        case "clear_progress":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            ws.progress = nil
+            ws.progressLabel = nil
+            VmuxEventBus.shared.publish("sidebar.progress.cleared", workspaceID: ws.id)
+            return .success(id: request.id)
+
+        case "log":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let message = request.params["message"], !message.isEmpty else {
+                return .failure(id: request.id, error: "Missing message")
+            }
+            let level = request.params["level"] ?? "info"
+            recordEvent("log.\(level)", detail: String(message.prefix(500)), workspaceID: ws.id)
+            return .success(id: request.id)
+
         case "ping":
             return .success(id: request.id, data: .object([
                 "pong": .bool(true),
@@ -90,10 +277,10 @@ extension AppStore {
                         let viewW: Int
                         let viewH: Int
                         if s.kind == .terminal, let term = terminalControllers[sid] {
-                            viewInWindow = term.terminalView.window != nil
-                            isFirstResponder = (term.terminalView.window?.firstResponder === term.terminalView)
-                            viewW = Int(term.terminalView.bounds.width)
-                            viewH = Int(term.terminalView.bounds.height)
+                            viewInWindow = term.isInWindow
+                            isFirstResponder = term.isFirstResponder
+                            viewW = Int(term.hostView.bounds.width)
+                            viewH = Int(term.hostView.bounds.height)
                         } else if s.kind == .browser, let browser = browserControllers[sid] {
                             viewInWindow = browser.webView.window != nil
                             isFirstResponder = (browser.webView.window?.firstResponder === browser.webView)
@@ -133,7 +320,8 @@ extension AppStore {
                     "ref": .string("workspace:\(ws.shortNumber)"),
                     "name": .string(workspaceDisplayTitle(ws)),
                     "subtitle": .string(workspaceSubtitle(ws)),
-                    "selected": .bool(ws.id == selectedWorkspaceID),
+                    "selected": .bool(ws.id == selectedWorkspace(in: windowID(of: ws.id))?.id),
+                    "window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 1)"),
                     "done": .bool(ws.isMarkedDone),
                     "cwd": .string(primary?.cwd ?? ""),
                     "git_branch": primary?.gitBranch.map { .string($0) } ?? .null,
@@ -149,7 +337,13 @@ extension AppStore {
             let name = request.params["name"]
             let cwd = request.params["cwd"] ?? NSHomeDirectory()
             let cmd = request.params["command"]
-            let ws = createWorkspace(customName: name, cwd: cwd, command: cmd, select: true)
+            // A workspace asked for from inside a pane opens in that pane's window, not in
+            // whichever window happens to have focus.
+            let callerWindow = (request.params["workspace_id"] ?? request.params["workspace"])
+                .flatMap { UUID(uuidString: $0) }
+                .flatMap { id in workspaces.contains(where: { $0.id == id }) ? windowID(of: id) : nil }
+            let targetWindow = request.params["window"].flatMap { resolveWindow($0) } ?? callerWindow
+            let ws = createWorkspace(customName: name, cwd: cwd, command: cmd, select: true, inWindow: targetWindow)
             let pg = paneGroups[ws.focusedPaneID]
             return .success(id: request.id, data: .object([
                 "workspace_id": .string(ws.id.uuidString),
@@ -565,11 +759,15 @@ extension AppStore {
                   let url = request.params["url"], !url.isEmpty else {
                 return .failure(id: request.id, error: "Missing url")
             }
+            let wantedProfile = request.params["profile"].flatMap { BrowserProfile.isDefault($0) ? nil : $0 }
             if let existingID = findFirstBrowserSurface(in: ws),
-               let browser = browserControllers[existingID] {
+               let browser = browserControllers[existingID],
+               request.params["profile"] == nil || browser.profile == wantedProfile {
                 browser.navigate(to: url)
                 return .success(id: request.id, data: .object(["surface_id": .string(existingID.uuidString), "url": .string(url)]))
             }
+            nextBrowserProfile = wantedProfile
+            defer { nextBrowserProfile = nil }
             guard let newSurf = splitPane(
                 workspaceID: ws.id,
                 targetPaneID: ws.focusedPaneID,
@@ -580,6 +778,15 @@ extension AppStore {
                 return .failure(id: request.id, error: "Failed to open browser surface")
             }
             return .success(id: request.id, data: .object(["surface_id": .string(newSurf.id.uuidString), "url": .string(url)]))
+
+        case "browser_wait", "browser_text", "browser_html", "browser_press", "browser_select", "browser_check",
+             "browser_hover", "browser_scroll", "browser_title", "browser_dialog":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            return await handleBrowserAutomation(request, browser: browser)
 
         case "browser_reload":
             guard let ws = resolveWorkspace(from: request.params),
@@ -638,6 +845,9 @@ extension AppStore {
             }
             do {
                 let res = try await browser.clickElement(target)
+                if let failure = Self.browserElementFailure(res) {
+                    return .failure(id: request.id, error: failure, code: "not_found")
+                }
                 return .success(id: request.id, data: .object(["status": .string(res)]))
             } catch {
                 return .failure(id: request.id, error: error.localizedDescription)
@@ -653,6 +863,9 @@ extension AppStore {
             let value = request.params["value"] ?? ""
             do {
                 let res = try await browser.fillElement(target, value: value)
+                if let failure = Self.browserElementFailure(res) {
+                    return .failure(id: request.id, error: failure, code: "not_found")
+                }
                 return .success(id: request.id, data: .object(["status": .string(res)]))
             } catch {
                 return .failure(id: request.id, error: error.localizedDescription)
@@ -763,7 +976,7 @@ extension AppStore {
                     "surface_id": .string(run.surfaceID.uuidString),
                     "surface_ref": surf.map { .string("surface:\($0.shortNumber)") } ?? .null,
                     "running": .bool(surf?.isProcessRunning ?? false),
-                    "in_window": .bool(term?.terminalView.window != nil),
+                    "in_window": .bool(term?.isInWindow ?? false),
                     "last_output": .string(surf?.lastOutputLine ?? ""),
                     "cwd": .string(surf?.cwd ?? "")
                 ])
@@ -910,6 +1123,7 @@ extension AppStore {
                 return .failure(id: request.id, error: "Target terminal controller not found")
             }
             controller.respawn(cwd: request.params["cwd"], command: cmd, extraEnv: extraEnv)
+            surfaces[sid]?.resetReportedState()
             surfaces[sid]?.isProcessRunning = true
             surfaces[sid]?.lastAgentProvider = "claude"
             let roleTitle = surfaces[sid]?.customTitle ?? "teammate"
@@ -961,7 +1175,7 @@ extension AppStore {
             return .success(id: request.id)
 
         default:
-            return .failure(id: request.id, error: "Unknown command: \(request.command)")
+            return .failure(id: request.id, error: "Unknown command: \(request.command)", code: "unknown_method")
         }
     }
 
@@ -1037,7 +1251,9 @@ extension AppStore {
             }
         }
         let pid = resolvePaneID(from: params, in: workspace)
-        return paneGroups[pid]?.selectedSurfaceID ?? surfaces.keys.first!
+        // With nothing to fall back on, an ID that matches no surface makes the caller
+        // answer "not found" rather than crash.
+        return paneGroups[pid]?.selectedSurfaceID ?? surfaces.keys.first ?? UUID()
     }
 
     private func findFirstBrowserSurface(in workspace: WorkspaceModel) -> UUID? {
@@ -1056,5 +1272,133 @@ extension AppStore {
             return candidate
         }
         return findFirstBrowserSurface(in: workspace)
+    }
+
+    /// Turns a script's failure token (`STALE_REF:@e5`, `NOT_FOUND:#x`, ...) into an error
+    /// message; nil when the script succeeded.
+    static func browserElementFailure(_ result: String) -> String? {
+        for failure in ["STALE_REF:", "NOT_FOUND:", "NOT_A_SELECT:", "NO_SUCH_OPTION:", "NOT_CHECKABLE:"] where result.hasPrefix(failure) {
+            let hint = failure == "STALE_REF:" ? " (the page changed; take a new snapshot)" : ""
+            return "Element not found or unusable: \(result)\(hint)"
+        }
+        return nil
+    }
+
+    /// The automation commands that act on one browser pane.
+    private func handleBrowserAutomation(_ request: VmuxRequest, browser: BrowserPaneController) async -> VmuxResponse {
+        let p = request.params
+        let target = p["target"].flatMap { $0.isEmpty ? nil : $0 }
+
+        /// Scripts answer `KIND:detail`; a failure kind becomes an error reply.
+        func reply(_ script: String) async -> VmuxResponse {
+            do {
+                let result = try await browser.evaluateJavaScript(script)
+                if let failure = Self.browserElementFailure(result) {
+                    return .failure(id: request.id, error: failure, code: "not_found")
+                }
+                return .success(id: request.id, data: .object(["status": .string(result)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+        }
+
+        switch request.command {
+        case "browser_wait":
+            guard let condition = BrowserScripts.WaitCondition(params: p) else {
+                return .failure(id: request.id, error: "Missing condition: give selector, gone, text, url_contains or load")
+            }
+            let millis = Double(p["timeout"] ?? "") ?? 10_000
+            let timeout = min(max(millis, 0), 120_000) / 1000
+            let started = Date()
+            let met = await browser.wait(for: condition, timeout: timeout)
+            let waited = Int(Date().timeIntervalSince(started) * 1000)
+            guard met else {
+                return .failure(id: request.id, error: "Timed out after \(waited) ms waiting for the condition", code: "timeout")
+            }
+            return .success(id: request.id, data: .object(["waited_ms": .int(waited), "url": .string(browser.currentURL)]))
+
+        case "browser_text":
+            do {
+                let raw = try await browser.evaluateJavaScript(BrowserScripts.text(target))
+                if target != nil, !raw.hasPrefix("TEXT:") {
+                    return .failure(id: request.id, error: "Element not found: \(raw)", code: "not_found")
+                }
+                let text = target == nil ? raw : String(raw.dropFirst("TEXT:".count))
+                return .success(id: request.id, data: .object(["text": .string(String(text.prefix(200_000)))]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_html":
+            do {
+                let raw = try await browser.evaluateJavaScript(BrowserScripts.html(target))
+                if target != nil, !raw.hasPrefix("HTML:") {
+                    return .failure(id: request.id, error: "Element not found: \(raw)", code: "not_found")
+                }
+                let html = target == nil ? raw : String(raw.dropFirst("HTML:".count))
+                return .success(id: request.id, data: .object(["html": .string(String(html.prefix(1_000_000)))]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_press":
+            guard let key = p["key"], !key.isEmpty else {
+                return .failure(id: request.id, error: "Missing key")
+            }
+            return await reply(BrowserScripts.press(key, target: target))
+
+        case "browser_select":
+            guard let target, let value = p["value"] else {
+                return .failure(id: request.id, error: "Missing target or value")
+            }
+            return await reply(BrowserScripts.select(target, value: value))
+
+        case "browser_check":
+            guard let target else {
+                return .failure(id: request.id, error: "Missing target")
+            }
+            return await reply(BrowserScripts.setChecked(target, p["checked"] != "false"))
+
+        case "browser_hover":
+            guard let target else {
+                return .failure(id: request.id, error: "Missing target")
+            }
+            return await reply(BrowserScripts.hover(target))
+
+        case "browser_scroll":
+            return await reply(BrowserScripts.scroll(target, dy: Int(p["dy"] ?? "") ?? 600))
+
+        case "browser_title":
+            return .success(id: request.id, data: .object([
+                "title": .string(browser.webView.title ?? browser.pageTitle),
+                "url": .string(browser.webView.url?.absoluteString ?? browser.currentURL),
+                "loading": .bool(browser.isLoading),
+                "profile": .string(browser.profile ?? "default")
+            ]))
+
+        case "browser_dialog":
+            // `accept` / `dismiss` queue an answer for the next dialog; with no action this
+            // reports the last dialog the page raised.
+            switch p["action"] ?? "status" {
+            case "accept":
+                browser.queuedDialogAnswers.append(.init(accept: true, text: p["text"]))
+            case "dismiss":
+                browser.queuedDialogAnswers.append(.init(accept: false, text: nil))
+            case "clear":
+                browser.queuedDialogAnswers.removeAll()
+            case "status":
+                break
+            default:
+                return .failure(id: request.id, error: "Invalid action: use accept, dismiss, clear or status")
+            }
+            var data: [String: JSONValue] = ["queued_answers": .int(browser.queuedDialogAnswers.count)]
+            if let last = browser.lastDialog {
+                data["last"] = .object(["kind": .string(last.kind), "message": .string(last.message), "answer": .string(last.answer)])
+            }
+            return .success(id: request.id, data: .object(data))
+
+        default:
+            return .failure(id: request.id, error: "Unknown command: \(request.command)", code: "unknown_method")
+        }
     }
 }

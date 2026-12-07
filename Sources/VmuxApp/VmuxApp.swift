@@ -3,11 +3,27 @@ import SwiftUI
 
 final class VmuxAppDelegate: NSObject, NSApplicationDelegate {
     var onTerminate: (() -> Void)?
+    var onShouldTerminate: (() -> Void)?
+    private var signalSources: [DispatchSourceSignal] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
         NSApp.appearance = NSAppearance(named: .darkAqua)
         NSApp.activate(ignoringOtherApps: true)
+        // `kill` and Ctrl-C quit the normal way, so state is saved and the socket file removed.
+        for sig in [SIGTERM, SIGINT] {
+            signal(sig, SIG_IGN)
+            let source = DispatchSource.makeSignalSource(signal: sig, queue: .main)
+            source.setEventHandler { NSApp.terminate(nil) }
+            source.resume()
+            signalSources.append(source)
+        }
+    }
+
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        // Windows close during quit; the store must know not to rearrange them.
+        onShouldTerminate?()
+        return .terminateNow
     }
 
     func applicationWillTerminate(_ notification: Notification) {
@@ -19,22 +35,44 @@ final class VmuxAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+/// One window: the main view, told which window it is.
+struct WindowRootView: View {
+    let store: AppStore
+    let windowID: UUID
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        MainWindowView(store: store, windowID: windowID)
+            .environment(\.vmuxWindowID, windowID)
+            .background(WindowTracker(store: store, windowID: windowID))
+            .onAppear {
+                store.openWindowAction = { id in openWindow(id: "main", value: id) }
+                store.openMissingWindows()
+            }
+    }
+}
+
 @main
 struct VmuxApp: App {
     @NSApplicationDelegateAdaptor(VmuxAppDelegate.self) var appDelegate
     private let store = AppStore()
 
     var body: some Scene {
-        WindowGroup("vmux") {
-            MainWindowView(store: store)
+        WindowGroup("vmux", id: "main", for: UUID.self) { $windowID in
+            WindowRootView(store: store, windowID: windowID ?? store.windowLayout.windowIDs[0])
                 .frame(minWidth: 900, minHeight: 580)
                 .onAppear {
+                    appDelegate.onShouldTerminate = { [store] in
+                        MainActor.assumeIsolated { store.isTerminating = true }
+                    }
                     appDelegate.onTerminate = { [store] in
                         MainActor.assumeIsolated {
                             store.shutdown()
                         }
                     }
                 }
+        } defaultValue: {
+            store.windowLayout.windowIDs[0]
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1280, height: 820)
@@ -43,27 +81,37 @@ struct VmuxApp: App {
                 Button("New Workspace") {
                     _ = store.createWorkspace()
                 }
-                .keyboardShortcut("n", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("new-workspace"))
 
                 Button("New Workspace in Folder…") {
                     store.createWorkspaceChoosingFolder()
                 }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("new-workspace-in-folder"))
+
+                Button("New Window") {
+                    store.newWindow()
+                }
+                .keyboardShortcut(store.keyboardShortcut("new-window"))
+
+                Button("Move Workspace to New Window") {
+                    if let id = store.selectedWorkspaceID { store.moveWorkspaceToNewWindow(id) }
+                }
+                .keyboardShortcut(store.keyboardShortcut("move-workspace-to-new-window"))
 
                 Button("New Terminal Tab") {
                     _ = store.addSurface(kind: .terminal)
                 }
-                .keyboardShortcut("t", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("new-terminal-tab"))
 
                 Button("New Gemini (agy) Tab") {
                     store.launchGeminiInCurrentPane()
                 }
-                .keyboardShortcut("g", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("new-gemini-agy-tab"))
 
                 Button("Connect SSH Workspace…") {
                     store.showSSHConnectSheet = true
                 }
-                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("connect-ssh-workspace"))
 
                 Button("New Immortal Terminal (local-tmux)") {
                     _ = store.createLocalTmuxSurface()
@@ -74,66 +122,66 @@ struct VmuxApp: App {
                 Button("Settings…") {
                     store.showSettingsSheet = true
                 }
-                .keyboardShortcut(",", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("settings"))
 
                 Button("Reload Configuration") {
                     store.reloadConfiguration()
                 }
-                .keyboardShortcut(",", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("reload-configuration"))
 
                 Divider()
 
                 Button("Command Palette…") {
                     store.openCommandPalette(mode: .allCommands)
                 }
-                .keyboardShortcut("p", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("command-palette"))
 
                 Button("Saved Snippets & Commands…") {
                     store.snippetSearchQuery = ""
                     store.showSnippetsOverlay = true
                 }
-                .keyboardShortcut("k", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("saved-snippets-commands"))
 
                 Button("Go to Workspace…") {
                     store.openCommandPalette(mode: .workspacesOnly)
                 }
-                .keyboardShortcut("p", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("go-to-workspace"))
 
                 Divider()
 
                 Button("Close Tab / Pane") {
                     store.closeFocusedSurface()
                 }
-                .keyboardShortcut("w", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("close-tab-pane"))
 
                 Button("Close Workspace") {
                     if let id = store.selectedWorkspaceID {
                         store.closeWorkspace(id)
                     }
                 }
-                .keyboardShortcut("w", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("close-workspace"))
             }
 
             CommandMenu("Workspaces") {
                 Button("Toggle Left Sidebar") {
                     store.showSidebar.toggle()
                 }
-                .keyboardShortcut("b", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("toggle-left-sidebar"))
 
                 Button("Toggle Right Diff & Inspector Sidebar") {
                     store.toggleRightSidebar()
                 }
-                .keyboardShortcut("b", modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("toggle-right-diff-inspector-sidebar"))
 
                 Button("Workspace Notes & Todos") {
                     store.toggleRightSidebar(tab: .notes)
                 }
-                .keyboardShortcut("e", modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("workspace-notes-todos"))
 
                 Button("Agent Inbox & Subagents") {
                     store.toggleRightSidebar(tab: .agents)
                 }
-                .keyboardShortcut("a", modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("agent-inbox-subagents"))
 
                 Button("Fork Workspace") {
                     _ = store.forkWorkspace(store.selectedWorkspaceID, useGitWorktree: false)
@@ -142,17 +190,27 @@ struct VmuxApp: App {
                 Button("Reopen Closed Tab / Workspace") {
                     _ = store.reopenLastClosedItem()
                 }
-                .keyboardShortcut("t", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("reopen-closed-tab-workspace"))
 
                 Button("Rename Workspace…") {
                     store.startRenamingSelectedWorkspace()
                 }
-                .keyboardShortcut("r", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("rename-workspace"))
 
                 Button("Toggle Mark Workspace Done") {
                     store.toggleMarkSelectedWorkspaceDone()
                 }
-                .keyboardShortcut(";", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("toggle-mark-workspace-done"))
+
+                Button("Move Workspace Up") {
+                    store.moveSelectedWorkspace(by: -1)
+                }
+                .keyboardShortcut(store.keyboardShortcut("move-workspace-up"))
+
+                Button("Move Workspace Down") {
+                    store.moveSelectedWorkspace(by: 1)
+                }
+                .keyboardShortcut(store.keyboardShortcut("move-workspace-down"))
 
                 Button("Pin Current Folder") {
                     store.pinCurrentWorkspaceFolder()
@@ -163,12 +221,12 @@ struct VmuxApp: App {
                 Button("Back in Focus History") {
                     store.navigateBack()
                 }
-                .keyboardShortcut("[", modifiers: [.command, .control])
+                .keyboardShortcut(store.keyboardShortcut("back-in-focus-history"))
 
                 Button("Forward in Focus History") {
                     store.navigateForward()
                 }
-                .keyboardShortcut("]", modifiers: [.command, .control])
+                .keyboardShortcut(store.keyboardShortcut("forward-in-focus-history"))
 
                 Divider()
 
@@ -184,168 +242,168 @@ struct VmuxApp: App {
                 Button("Split Right") {
                     _ = store.splitFocusedPane(direction: .horizontal)
                 }
-                .keyboardShortcut("d", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("split-right"))
 
                 Button("Split Down") {
                     _ = store.splitFocusedPane(direction: .vertical)
                 }
-                .keyboardShortcut("d", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("split-down"))
 
                 Button("Open Browser in Split") {
                     store.openBrowserInSplit()
                 }
-                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("open-browser-in-split"))
 
                 Button("Focus Browser Address Bar") {
                     store.focusAddressBarIfBrowser()
                 }
-                .keyboardShortcut("l", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("focus-browser-address-bar"))
 
                 Button("Browser Back") {
                     store.browserBackIfFocused()
                 }
-                .keyboardShortcut("[", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("browser-back"))
 
                 Button("Browser Forward") {
                     store.browserForwardIfFocused()
                 }
-                .keyboardShortcut("]", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("browser-forward"))
 
                 Divider()
 
                 Button("Next Tab") {
                     store.cycleSurfaceInFocusedPane(delta: 1)
                 }
-                .keyboardShortcut("]", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("next-tab"))
 
                 Button("Previous Tab") {
                     store.cycleSurfaceInFocusedPane(delta: -1)
                 }
-                .keyboardShortcut("[", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("previous-tab"))
 
                 Button("Rename Tab…") {
                     store.startRenamingFocusedSurface()
                 }
-                .keyboardShortcut("r", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("rename-tab"))
 
                 Divider()
 
                 Button("Focus Pane Left") {
                     store.moveFocusDirectionally(.left)
                 }
-                .keyboardShortcut(.leftArrow, modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("focus-pane-left"))
 
                 Button("Focus Pane Right") {
                     store.moveFocusDirectionally(.right)
                 }
-                .keyboardShortcut(.rightArrow, modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("focus-pane-right"))
 
                 Button("Focus Pane Up") {
                     store.moveFocusDirectionally(.up)
                 }
-                .keyboardShortcut(.upArrow, modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("focus-pane-up"))
 
                 Button("Focus Pane Down") {
                     store.moveFocusDirectionally(.down)
                 }
-                .keyboardShortcut(.downArrow, modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("focus-pane-down"))
 
                 Divider()
 
                 Button("Resize Pane Left") {
                     store.resizeFocusedSplit(axis: .horizontal, delta: -0.05)
                 }
-                .keyboardShortcut("h", modifiers: [.control, .shift])
+                .keyboardShortcut(store.keyboardShortcut("resize-pane-left"))
 
                 Button("Resize Pane Right") {
                     store.resizeFocusedSplit(axis: .horizontal, delta: 0.05)
                 }
-                .keyboardShortcut("l", modifiers: [.control, .shift])
+                .keyboardShortcut(store.keyboardShortcut("resize-pane-right"))
 
                 Button("Resize Pane Up") {
                     store.resizeFocusedSplit(axis: .vertical, delta: -0.05)
                 }
-                .keyboardShortcut("k", modifiers: [.control, .shift])
+                .keyboardShortcut(store.keyboardShortcut("resize-pane-up"))
 
                 Button("Resize Pane Down") {
                     store.resizeFocusedSplit(axis: .vertical, delta: 0.05)
                 }
-                .keyboardShortcut("j", modifiers: [.control, .shift])
+                .keyboardShortcut(store.keyboardShortcut("resize-pane-down"))
 
                 Button("Toggle Pane Zoom") {
                     store.toggleZoomFocusedPane()
                 }
-                .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("toggle-pane-zoom"))
 
                 Button("Equalize Splits") {
                     store.equalizeFocusedSplits()
                 }
-                .keyboardShortcut("=", modifiers: [.command, .control])
+                .keyboardShortcut(store.keyboardShortcut("equalize-splits"))
 
                 Button("Flash Focused Panel") {
                     store.flashFocusedPane()
                 }
-                .keyboardShortcut("h", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("flash-focused-panel"))
 
                 Divider()
 
                 Button("Find in Terminal / Browser") {
                     store.openFindBar()
                 }
-                .keyboardShortcut("f", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("find-in-terminal-browser"))
 
                 Button("Find Next") {
                     if store.showFindBar {
                         store.runFindSearch(forward: true)
                     }
                 }
-                .keyboardShortcut("g", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("find-next"))
 
                 Button("Find Previous") {
                     if store.showFindBar {
                         store.runFindSearch(forward: false)
                     }
                 }
-                .keyboardShortcut("g", modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("find-previous"))
 
                 Divider()
 
                 Button("Clear Scrollback") {
                     store.clearFocusedScrollback()
                 }
-                .keyboardShortcut("k", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("clear-scrollback"))
 
                 Button("Increase Font Size") {
                     store.adjustFontSize(delta: 1)
                 }
-                .keyboardShortcut("=", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("increase-font-size"))
 
                 Button("Decrease Font Size") {
                     store.adjustFontSize(delta: -1)
                 }
-                .keyboardShortcut("-", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("decrease-font-size"))
 
                 Button("Reset Font Size") {
                     store.resetFontSize()
                 }
-                .keyboardShortcut("0", modifiers: .command)
+                .keyboardShortcut(store.keyboardShortcut("reset-font-size"))
             }
 
             CommandMenu("Notifications") {
                 Button("Show Notifications") {
                     store.showNotificationsPopover.toggle()
                 }
-                .keyboardShortcut("i", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("show-notifications"))
 
                 Button("Jump to Latest Unread") {
                     store.jumpToLatestUnreadNotification()
                 }
-                .keyboardShortcut("u", modifiers: [.command, .shift])
+                .keyboardShortcut(store.keyboardShortcut("jump-to-latest-unread"))
 
                 Button("Toggle Read / Unread") {
                     store.toggleUnreadOnFocusedSurface()
                 }
-                .keyboardShortcut("u", modifiers: [.command, .option])
+                .keyboardShortcut(store.keyboardShortcut("toggle-read-unread"))
 
                 Button("Clear All Notifications") {
                     store.clearAllNotifications()

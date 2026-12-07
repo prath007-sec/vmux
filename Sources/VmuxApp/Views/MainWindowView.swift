@@ -3,6 +3,8 @@ import SwiftUI
 
 struct MainWindowView: View {
     @Bindable var store: AppStore
+    /// The window this view fills; it shows that window's workspaces only.
+    let windowID: UUID
 
     var body: some View {
         ZStack {
@@ -44,15 +46,16 @@ struct MainWindowView: View {
                 }
             }
 
-            if store.showCommandPalette {
+            // Overlays and sheets belong to the window with keyboard focus.
+            if store.isActiveWindow(windowID) && store.showCommandPalette {
                 CommandPaletteOverlayView(store: store)
             }
 
-            if store.showSnippetsOverlay {
+            if store.isActiveWindow(windowID) && store.showSnippetsOverlay {
                 SnippetsOverlayView(store: store)
             }
 
-            if let toast = store.activePortToast {
+            if store.isActiveWindow(windowID), let toast = store.activePortToast {
                 VStack {
                     Spacer()
                     HStack {
@@ -96,7 +99,7 @@ struct MainWindowView: View {
                 }
             }
 
-            if let drag = store.activeTabDrag {
+            if let drag = store.activeTabDrag, store.windowID(of: drag.sourceWorkspaceID) == windowID {
                 FloatingDraggedTabOverlay(store: store, drag: drag)
                     .allowsHitTesting(false)
             }
@@ -104,27 +107,27 @@ struct MainWindowView: View {
         .coordinateSpace(name: "vmuxWindow")
         .background(
             WindowConfigurator { isFS in
-                store.isFullScreen = isFS
+                store.setFullScreen(isFS, in: windowID)
             }
         )
         .background(VmuxTheme.canvasBg)
         .ignoresSafeArea(.container, edges: .top)
         .preferredColorScheme(.dark)
-        .sheet(isPresented: $store.showShortcutsSheet) {
+        .sheet(isPresented: store.windowBinding(\.showShortcutsSheet, in: windowID)) {
             ShortcutsReferenceSheet(store: store)
         }
-        .sheet(isPresented: $store.showSettingsSheet) {
+        .sheet(isPresented: store.windowBinding(\.showSettingsSheet, in: windowID)) {
             SettingsSheetView(store: store)
         }
-        .sheet(isPresented: $store.showSSHConnectSheet) {
+        .sheet(isPresented: store.windowBinding(\.showSSHConnectSheet, in: windowID)) {
             SSHConnectSheetView(store: store)
         }
     }
 
     /// Top bar above the terminal/pane area: `[📁 ~]` (plus leading controls if sidebar is hidden)
     private var mainTitlebar: some View {
-        let activeCWD = store.focusedSurface?.cwd ?? NSHomeDirectory()
-        let titleText = store.focusedSurface?.displayTitle ?? "~"
+        let activeCWD = store.focusedSurface(in: windowID)?.cwd ?? NSHomeDirectory()
+        let titleText = store.focusedSurface(in: windowID)?.displayTitle ?? "~"
 
         return ZStack(alignment: .leading) {
             WindowDragStripView()
@@ -132,7 +135,7 @@ struct MainWindowView: View {
             HStack(spacing: 7) {
                 if !store.showSidebar {
                     Color.clear
-                        .frame(width: store.isFullScreen ? 8 : 74, height: VmuxTheme.titlebarHeight)
+                        .frame(width: store.isFullScreen(in: windowID) ? 8 : 74, height: VmuxTheme.titlebarHeight)
                         .allowsHitTesting(false)
 
                     TitlebarLeadingControlsView(store: store)
@@ -149,18 +152,18 @@ struct MainWindowView: View {
 
                 Spacer(minLength: 8)
 
-                if let branch = store.focusedSurface?.gitBranch {
+                if let branch = store.focusedSurface(in: windowID)?.gitBranch {
                     HStack(spacing: 4) {
                         Image(systemName: "arrow.triangle.branch")
                             .font(.system(size: 10))
-                        Text(branch + (store.focusedSurface?.gitDirty == true ? "*" : ""))
+                        Text(branch + (store.focusedSurface(in: windowID)?.gitDirty == true ? "*" : ""))
                             .font(.system(size: 11, design: .monospaced))
                     }
-                    .foregroundStyle(store.focusedSurface?.gitDirty == true ? VmuxTheme.amber : VmuxTheme.textSecondary)
+                    .foregroundStyle(store.focusedSurface(in: windowID)?.gitDirty == true ? VmuxTheme.amber : VmuxTheme.textSecondary)
                     .allowsHitTesting(false)
                 }
 
-                if let pr = store.focusedSurface?.prInfo {
+                if let pr = store.focusedSurface(in: windowID)?.prInfo {
                     Button {
                         if let url = URL(string: pr.url) {
                             NSWorkspace.shared.open(url)
@@ -215,8 +218,8 @@ struct MainWindowView: View {
     /// Keeps every workspace mounted in a ZStack (just like manaflow-ai/cmux ContentView) so switching is instant
     private var workspacesStage: some View {
         ZStack {
-            ForEach(store.workspaces) { workspace in
-                let isSelected = (store.selectedWorkspace?.id == workspace.id)
+            ForEach(store.workspaces(in: windowID)) { workspace in
+                let isSelected = (store.selectedWorkspace(in: windowID)?.id == workspace.id)
                 SplitContainerView(store: store, workspace: workspace)
                     .opacity(isSelected ? 1 : 0)
                     .allowsHitTesting(isSelected)

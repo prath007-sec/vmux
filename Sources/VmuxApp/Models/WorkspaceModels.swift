@@ -1,4 +1,5 @@
 import Foundation
+import VmuxProtocol
 import Observation
 
 enum SurfaceKind: String, Codable, Sendable {
@@ -44,6 +45,8 @@ final class SurfaceModel: Identifiable {
     var lastOutputLine: String = ""
     var urlString: String
     var pageTitle: String?
+    /// Browser panes only: the named profile whose cookies and storage the pane uses.
+    var browserProfile: String? = nil
     var needsAttention: Bool = false
     var attentionReason: String?
     var childPID: pid_t?
@@ -62,6 +65,15 @@ final class SurfaceModel: Identifiable {
     var isCommandRunning: Bool = false
     var ttyName: String? = nil
     var lastExitCode: Int? = nil
+    /// What the agent running in this pane is doing; nil when no agent has reported in.
+    var agentState: AgentState? = nil
+    /// Forgets everything the shell and agent pushed; used when the pane's process is replaced
+    /// or exits, because nothing will report for it again.
+    func resetReportedState() {
+        shellReportsActive = false
+        isCommandRunning = false
+        agentState = nil
+    }
 
     init(
         id: UUID = UUID(),
@@ -187,6 +199,11 @@ final class WorkspaceModel: Identifiable {
     var sshHost: String? = nil
     var sshTransport: String? = nil
     var forwardedPorts: [Int] = []
+    /// Short labelled values set by scripts and agents (`vmux set-status`), shown in the sidebar.
+    var statusEntries: [String: String] = [:]
+    /// 0...1 while a script reports progress (`vmux set-progress`), otherwise nil.
+    var progress: Double? = nil
+    var progressLabel: String? = nil
     var root: SplitNode
     var focusedPaneID: UUID
     var zoomedPaneID: UUID?

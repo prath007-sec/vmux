@@ -77,9 +77,12 @@ final class OutputRingBuffer: @unchecked Sendable {
 }
 
 @MainActor
-final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcessDelegate {
+/// The SwiftTerm terminal engine.
+final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelegate, LocalProcessDelegate {
     let surfaceID: UUID
     let surfaceShortNumber: Int
+    /// Shortest command, in seconds, that raises a "finished" notification in new panes.
+    static var notifyMinSeconds: Int?
     var paneID: UUID
     var workspaceID: UUID
     let terminalView: VmuxTerminalView
@@ -205,9 +208,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     }
 
     private func registerOSCHandlers() {
-        oscObservation = terminalView.observeOscEvents(codes: [99]) { [weak self] event in
+        oscObservation = terminalView.observeOscEvents(codes: [9, 99, 777]) { [weak self] event in
             guard let payload = String(bytes: event.payload, encoding: .utf8), !payload.isEmpty else { return }
-            if payload.hasPrefix("vmux-cmd;") {
+            if event.code == 99, payload.hasPrefix("vmux-cmd;") {
                 let parts = payload.split(separator: ";", maxSplits: 3, omittingEmptySubsequences: false)
                 let exitCode = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
                 let elapsed = parts.count > 2 ? (Int(parts[2]) ?? 0) : 0
@@ -222,11 +225,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 return
             }
 
-            let parts = payload.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
-            let body = parts.count == 2 ? String(parts[1]) : payload
-            guard !body.isEmpty else { return }
+            guard let parsed = OSCNotification.parse(code: event.code, payload: payload) else { return }
             Task { @MainActor [weak self] in
-                self?.onNotification?("Agent Notification", body, "osc99")
+                self?.onNotification?(parsed.title ?? "Notification", parsed.body, "osc\(event.code)")
             }
         }
     }
@@ -268,6 +269,11 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
             envDict["ZDOTDIR"] = shimDir.path
         }
 
+        if URL(fileURLWithPath: shell).lastPathComponent == "fish",
+           let dataDir = Self.ensureFishIntegrationDataDirectory() {
+            envDict["XDG_DATA_DIRS"] = Self.fishDataDirs(adding: dataDir.path, existing: envDict["XDG_DATA_DIRS"])
+        }
+
         let existingPath = envDict["PATH"] ?? "/usr/bin:/bin:/usr/sbin:/sbin"
         let resBinDir = (Bundle.main.resourceURL?.appendingPathComponent("bin").path) ?? ""
         let macosDir = (Bundle.main.executableURL?.deletingLastPathComponent().path) ?? ""
@@ -277,6 +283,13 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         // Lets the shell's agent wrapper find the shim of the app that started it,
         // whether that is the installed copy or a development build.
         envDict["VMUX_AGENT_SHIMS_DIR"] = agentShimsDir
+        if envDict["VMUX_NOTIFY_MIN_SECONDS"] == nil, let seconds = Self.notifyMinSeconds {
+            envDict["VMUX_NOTIFY_MIN_SECONDS"] = "\(seconds)"
+        }
+        if !resBinDir.isEmpty {
+            // Hooks call the CLI by absolute path, so they work whatever PATH the agent has.
+            envDict["VMUX_CLI_PATH"] = resBinDir + "/vmux"
+        }
         var extraPaths = [
             resBinDir,
             macosDir,
@@ -305,14 +318,21 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         hasStarted = true
 
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
+        var shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
+        var shellArgs = ["-l"]
+        // bash ignores an rcfile when it is a login shell, so it is started plain and the
+        // rcfile does the login steps itself.
+        if shellName == "-bash", let rc = Self.ensureBashIntegrationFile() {
+            shellName = "bash"
+            shellArgs = ["--rcfile", rc.path, "-i"]
+        }
         let envArray = buildEnvironment(includeTmuxShim: false)
         let safeCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
         self.currentCWD = safeCWD
 
         process.startProcess(
             executable: shell,
-            args: ["-l"],
+            args: shellArgs,
             environment: envArray,
             execName: shellName,
             currentDirectory: safeCWD
@@ -323,6 +343,32 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 self?.sendText(cmd + "\n")
             }
         }
+    }
+
+    // MARK: - TerminalEngine
+
+    var hostView: NSView { terminalView }
+
+    var backgroundColor: NSColor {
+        get { terminalView.nativeBackgroundColor }
+        set { terminalView.nativeBackgroundColor = newValue }
+    }
+
+    func search(_ query: String, forward: Bool, restart: Bool) -> TerminalSearchResult {
+        // Every match is highlighted, and the view scrolls to the one selected.
+        terminalView.highlightsAllSearchMatches = true
+        if restart {
+            terminalView.clearSearch()
+        }
+        // A new search starts from the most recent output and works backwards.
+        let found = (forward && !restart) ? terminalView.findNext(query) : terminalView.findPrevious(query)
+        guard found else { return .none }
+        let summary = terminalView.searchMatchSummary(query)
+        return TerminalSearchResult(found: true, current: summary.index, total: summary.total)
+    }
+
+    func clearSearch() {
+        terminalView.clearSearch()
     }
 
     func respawn(cwd: String? = nil, command: String, extraEnv: [String: String] = [:]) {
@@ -430,81 +476,114 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         process.terminate()
     }
 
-    private static func ensureZshIntegrationDirectory() -> URL? {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        let dir = appSupport.appendingPathComponent("Vmux/shell-integration/zsh", isDirectory: true)
+    /// The startup files placed in the stand-in ZDOTDIR. Each one runs the user's own file of
+    /// the same name; `.zshrc` then adds the reporting hooks and the agent wrapper.
+    static var zshIntegrationFiles: [(name: String, body: String)] {
+        [
+            (".zshenv", """
+            [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv"
+            """),
+            (".zprofile", """
+            [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile"
+            """),
+            (".zshrc", """
+            if [[ -n "$VMUX_USER_ZDOTDIR" ]]; then
+              export ZDOTDIR="$VMUX_USER_ZDOTDIR"
+            else
+              unset ZDOTDIR
+            fi
+            [[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
+
+            typeset -g __vmux_cmd_active=0
+            typeset -g __vmux_cmd_start=0
+            typeset -g __vmux_cmd_text=""
+            \(ShellIntegrationScripts.zshReporting)
+            __vmux_preexec() {
+              __vmux_cmd_active=1
+              __vmux_cmd_start=$SECONDS
+              __vmux_cmd_text="$1"
+              __vmux_report command
+            }
+            __vmux_precmd() {
+              local exit_code=$?
+              __vmux_report prompt $exit_code
+              if (( __vmux_cmd_active == 1 )); then
+                local elapsed=$(( SECONDS - __vmux_cmd_start ))
+                __vmux_cmd_active=0
+                local threshold=${VMUX_NOTIFY_MIN_SECONDS:-10}
+                if (( elapsed >= threshold )); then
+                  local clean_cmd="${__vmux_cmd_text//[[:cntrl:]]/ }"
+                  clean_cmd="${clean_cmd//;/,}"
+                  clean_cmd="${clean_cmd[1,72]}"
+                  printf '\\e]99;vmux-cmd;%d;%d;%s\\a' "$exit_code" "$elapsed" "$clean_cmd"
+                fi
+              fi
+            }
+            autoload -Uz add-zsh-hook
+            add-zsh-hook preexec __vmux_preexec
+            add-zsh-hook precmd __vmux_precmd
+            if command -v vmux >/dev/null 2>&1; then
+              if ! (( $+functions[compdef] )); then
+                autoload -Uz compinit && compinit -C -u 2>/dev/null
+              fi
+              eval "$(vmux completion zsh 2>/dev/null)" 2>/dev/null || true
+            fi
+            __vmux_claude_exec() {
+              local bin="$1"
+              shift
+              local shim="${VMUX_AGENT_SHIMS_DIR:-/Applications/Vmux.app/Contents/Resources/agent-shims}"
+              local new_path="$PATH"
+              [[ -d "$shim" ]] && new_path="$shim:$PATH"
+              PATH="$new_path" \
+              TMUX="${VMUX_SOCKET_PATH:-/tmp/vmux.sock},$$,0" \
+              TMUX_PANE="%${VMUX_SURFACE_NUM:-1}" \
+              CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 \
+              command "$bin" "$@"
+            }
+            claude() { __vmux_claude_exec claude "$@"; }
+            fcc-claude() { __vmux_claude_exec fcc-claude "$@"; }
+            """),
+            (".zlogin", """
+            [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
+            """)
+        ]
+    }
+
+    /// XDG_DATA_DIRS with our directory in front. When the variable was unset its standard
+    /// default is spelled out, since setting it at all replaces that default.
+    nonisolated static func fishDataDirs(adding ours: String, existing: String?) -> String {
+        let rest = (existing?.isEmpty == false) ? existing! : "/usr/local/share:/usr/share"
+        return rest.split(separator: ":").contains(Substring(ours)) ? rest : ours + ":" + rest
+    }
+
+    static func ensureFishIntegrationDataDirectory() -> URL? {
+        let base = VmuxPaths.fishIntegrationDataDirectory
+        let dir = base.appendingPathComponent("fish/vendor_conf.d", isDirectory: true)
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let files: [(String, String)] = [
-                (".zshenv", """
-                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv"
-                """),
-                (".zprofile", """
-                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile"
-                """),
-                (".zshrc", """
-                if [[ -n "$VMUX_USER_ZDOTDIR" ]]; then
-                  export ZDOTDIR="$VMUX_USER_ZDOTDIR"
-                else
-                  unset ZDOTDIR
-                fi
-                [[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
+            try ShellIntegrationScripts.fishConfig.write(to: dir.appendingPathComponent("vmux.fish"), atomically: true, encoding: .utf8)
+            return base
+        } catch {
+            return nil
+        }
+    }
 
-                typeset -g __vmux_cmd_active=0
-                typeset -g __vmux_cmd_start=0
-                typeset -g __vmux_cmd_text=""
-                \(ShellIntegrationScripts.zshReporting)
-                __vmux_preexec() {
-                  __vmux_cmd_active=1
-                  __vmux_cmd_start=$SECONDS
-                  __vmux_cmd_text="$1"
-                  __vmux_report command
-                }
-                __vmux_precmd() {
-                  local exit_code=$?
-                  __vmux_report prompt $exit_code
-                  if (( __vmux_cmd_active == 1 )); then
-                    local elapsed=$(( SECONDS - __vmux_cmd_start ))
-                    __vmux_cmd_active=0
-                    local threshold=${VMUX_NOTIFY_MIN_SECONDS:-10}
-                    if (( elapsed >= threshold )); then
-                      local clean_cmd="${__vmux_cmd_text//[[:cntrl:]]/ }"
-                      clean_cmd="${clean_cmd//;/,}"
-                      clean_cmd="${clean_cmd[1,72]}"
-                      printf '\\e]99;vmux-cmd;%d;%d;%s\\a' "$exit_code" "$elapsed" "$clean_cmd"
-                    fi
-                  fi
-                }
-                autoload -Uz add-zsh-hook
-                add-zsh-hook preexec __vmux_preexec
-                add-zsh-hook precmd __vmux_precmd
-                if command -v vmux >/dev/null 2>&1; then
-                  if ! (( $+functions[compdef] )); then
-                    autoload -Uz compinit && compinit -C -u 2>/dev/null
-                  fi
-                  eval "$(vmux completion zsh 2>/dev/null)" 2>/dev/null || true
-                fi
-                __vmux_claude_exec() {
-                  local bin="$1"
-                  shift
-                  local shim="${VMUX_AGENT_SHIMS_DIR:-/Applications/Vmux.app/Contents/Resources/agent-shims}"
-                  local new_path="$PATH"
-                  [[ -d "$shim" ]] && new_path="$shim:$PATH"
-                  PATH="$new_path" \
-                  TMUX="${VMUX_SOCKET_PATH:-/tmp/vmux.sock},$$,0" \
-                  TMUX_PANE="%${VMUX_SURFACE_NUM:-1}" \
-                  CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 \
-                  command "$bin" "$@"
-                }
-                claude() { __vmux_claude_exec claude "$@"; }
-                fcc-claude() { __vmux_claude_exec fcc-claude "$@"; }
-                """),
-                (".zlogin", """
-                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
-                """)
-            ]
-            for (name, body) in files {
+    static func ensureBashIntegrationFile() -> URL? {
+        let file = VmuxPaths.bashIntegrationFile
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try ShellIntegrationScripts.bashRC.write(to: file, atomically: true, encoding: .utf8)
+            return file
+        } catch {
+            return nil
+        }
+    }
+
+    private static func ensureZshIntegrationDirectory() -> URL? {
+        let dir = VmuxPaths.zshIntegrationDirectory
+        do {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            for (name, body) in zshIntegrationFiles {
                 let target = dir.appendingPathComponent(name)
                 try body.write(to: target, atomically: true, encoding: .utf8)
             }

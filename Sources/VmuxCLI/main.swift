@@ -10,11 +10,21 @@ struct VmuxCLI {
             runTmuxCompatShim(Array(CommandLine.arguments.dropFirst()))
             return
         }
+        if invokedName == "claude" {
+            runAgentWrapper(name: invokedName, args: Array(CommandLine.arguments.dropFirst()))
+        }
 
         let args = Array(CommandLine.arguments.dropFirst())
         guard let subcommand = args.first else {
             printUsage()
             exit(0)
+        }
+
+        if subcommand == "hook" {
+            runHook(Array(args.dropFirst()))
+        }
+        if subcommand == "shell-report" {
+            runShellReport(Array(args.dropFirst()))
         }
 
         if subcommand == "-h" || subcommand == "--help" || subcommand == "help" {
@@ -164,6 +174,37 @@ struct VmuxCLI {
                 if params["value"] == nil, positionals.count >= 3 {
                     params["value"] = positionals.dropFirst(2).joined(separator: " ")
                 }
+            case "wait":
+                command = "browser_wait"
+                if flags["load"] != nil { params["load"] = "true" }
+            case "text", "get-text":
+                command = "browser_text"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "html":
+                command = "browser_html"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "press":
+                command = "browser_press"
+                if params["key"] == nil, positionals.count >= 2 { params["key"] = positionals[1] }
+            case "select":
+                command = "browser_select"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+                if params["value"] == nil, positionals.count >= 3 { params["value"] = positionals.dropFirst(2).joined(separator: " ") }
+            case "check", "uncheck":
+                command = "browser_check"
+                params["checked"] = action == "check" ? "true" : "false"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "hover":
+                command = "browser_hover"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "scroll":
+                command = "browser_scroll"
+                if params["target"] == nil, positionals.count >= 2 { params["target"] = positionals[1] }
+            case "title":
+                command = "browser_title"
+            case "dialog":
+                command = "browser_dialog"
+                if params["action"] == nil, positionals.count >= 2 { params["action"] = positionals[1] }
             case "console":
                 command = "browser_console"
             case "network":
@@ -200,7 +241,54 @@ struct VmuxCLI {
                 params["body"] = positionals.dropFirst().joined(separator: " ")
             }
         case "events":
+            if flags["follow"] != nil || rest.contains("--follow") || rest.contains("-f") {
+                followEvents(names: flags["names"], afterSeq: flags["after-seq"] ?? flags["after_seq"])
+            }
             command = "list_events"
+        case "capabilities":
+            command = "capabilities"
+        case "shortcuts":
+            command = "list_shortcuts"
+        case "windows", "list-windows":
+            command = "list_windows"
+        case "new-window":
+            command = "new_window"
+        case "move-to-window":
+            command = "move_workspace_to_window"
+            if params["window"] == nil, let to = positionals.first { params["window"] = to }
+        case "focus-window":
+            command = "focus_window"
+            if params["window"] == nil, let to = positionals.first { params["window"] = to }
+        case "close-window":
+            command = "close_window"
+            if params["window"] == nil, let to = positionals.first { params["window"] = to }
+        case "find":
+            command = "find"
+            if params["query"] == nil, !positionals.isEmpty { params["query"] = positionals.joined(separator: " ") }
+            if flags["previous"] != nil { params["direction"] = "previous" }
+            if flags["close"] != nil { params["close"] = "true" }
+        case "move-workspace":
+            command = "move_workspace"
+            if params["to"] == nil, let to = positionals.first { params["to"] = to }
+        case "group":
+            command = "set_group"
+            if params["name"] == nil, !positionals.isEmpty { params["name"] = positionals.joined(separator: " ") }
+            if flags["clear"] != nil { params["name"] = "" }
+        case "set-status":
+            command = "set_status"
+            if positionals.count >= 1 { params["key"] = positionals[0] }
+            if positionals.count >= 2 { params["value"] = positionals.dropFirst().joined(separator: " ") }
+        case "clear-status":
+            command = "clear_status"
+            if let key = positionals.first { params["key"] = key }
+        case "set-progress":
+            command = "set_progress"
+            if let value = positionals.first { params["value"] = value }
+        case "clear-progress":
+            command = "clear_progress"
+        case "log":
+            command = "log"
+            if !positionals.isEmpty { params["message"] = positionals.joined(separator: " ") }
         case "fork":
             command = "fork_workspace"
         case "hooks":
@@ -258,8 +346,8 @@ struct VmuxCLI {
                     let v = String(key[key.index(after: eq)...])
                     flags[k] = v
                     flags[k.replacingOccurrences(of: "-", with: "_")] = v
-                } else if key == "json" {
-                    flags["json"] = "true"
+                } else if key == "json" || key == "follow" || key == "load" || key == "clear" || key == "previous" || key == "close" {
+                    flags[key] = "true"
                 } else if i + 1 < args.count && !args[i + 1].hasPrefix("--") {
                     flags[key] = args[i + 1]
                     flags[key.replacingOccurrences(of: "-", with: "_")] = args[i + 1]
@@ -276,15 +364,105 @@ struct VmuxCLI {
         return (flags, positionals)
     }
 
-    private static func sendRequest(_ request: VmuxRequest, socketPath: String) throws -> VmuxResponse {
+    /// Prints events as they happen, one JSON object per line, until interrupted or the
+    /// app goes away.
+    private static func followEvents(names: String?, afterSeq: String?) -> Never {
+        var params: [String: String] = [:]
+        if let names, names != "true" { params["names"] = names }
+        if let afterSeq { params["after_seq"] = afterSeq }
+        guard let fd = try? openConnection(socketPath: VmuxDefaults.clientSocketPath),
+              var payload = try? JSONEncoder().encode(VmuxRequest(command: "subscribe", params: params)) else {
+            fputs("vmux error: could not connect. Is Vmux running? (Socket: \(VmuxDefaults.clientSocketPath))\n", stderr)
+            exit(1)
+        }
+        payload.append(UInt8(ascii: "\n"))
+        _ = payload.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+        setvbuf(stdout, nil, _IOLBF, 0)
+        var chunk = [UInt8](repeating: 0, count: 8192)
+        while true {
+            let n = read(fd, &chunk, chunk.count)
+            if n > 0 {
+                fwrite(chunk, 1, n, stdout)
+                fflush(stdout)
+            } else if n < 0, errno == EINTR {
+                continue
+            } else {
+                break
+            }
+        }
+        exit(0)
+    }
+
+    /// Relays one agent hook to the app. It must never disturb the agent: it prints nothing
+    /// (some hooks feed their output to the model), gives up quickly, and always exits 0.
+    /// `vmux shell-report <prompt|command> [exit-status]`: what shells that cannot open a
+    /// socket themselves (bash) run at each prompt and command start. Silent, always exits 0.
+    private static func runShellReport(_ args: [String]) -> Never {
+        let env = ProcessInfo.processInfo.environment
+        guard let event = args.first,
+              let surface = env[VmuxDefaults.surfaceEnvVar], !surface.isEmpty,
+              let socket = env[VmuxDefaults.socketEnvVar], !socket.isEmpty else {
+            exit(0)
+        }
+        var params = ["surface_id": surface, "event": event, "cwd": FileManager.default.currentDirectoryPath]
+        if args.count > 1 { params["exit"] = args[1] }
+        for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
+            if let name = ttyname(fd) { params["tty"] = String(cString: name); break }
+        }
+        _ = try? sendRequest(VmuxRequest(command: ShellReport.command, params: params), socketPath: socket, timeout: 1)
+        exit(0)
+    }
+
+    private static func runHook(_ args: [String]) -> Never {
+        let env = ProcessInfo.processInfo.environment
+        guard let event = args.first,
+              let surface = env[VmuxDefaults.surfaceEnvVar], !surface.isEmpty,
+              let socket = env[VmuxDefaults.socketEnvVar], !socket.isEmpty else {
+            exit(0)
+        }
+        let payload = isatty(STDIN_FILENO) == 0 ? FileHandle.standardInput.readDataToEndOfFile() : Data()
+        let params = AgentHookEvent.params(event: event, surfaceID: surface, payload: payload)
+        _ = try? sendRequest(VmuxRequest(command: AgentHookEvent.command, params: params), socketPath: socket, timeout: 1)
+        exit(0)
+    }
+
+    /// Runs as `claude` from the agent-shims directory: starts the real program, adding the
+    /// hooks that report to this pane. Anything it cannot handle is passed through untouched.
+    private static func runAgentWrapper(name: String, args: [String]) -> Never {
+        let env = ProcessInfo.processInfo.environment
+        let selfPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        guard let real = AgentWrapper.realExecutable(named: name, path: env["PATH"] ?? "", excluding: selfPath) else {
+            fputs("vmux: \(name) not found on PATH\n", stderr)
+            exit(127)
+        }
+        var cliPath = env["VMUX_CLI_PATH"]
+        if cliPath == nil || !FileManager.default.isExecutableFile(atPath: cliPath!) {
+            let sibling = ((selfPath as NSString).resolvingSymlinksInPath as NSString)
+                .deletingLastPathComponent + "/../bin/vmux"
+            cliPath = FileManager.default.isExecutableFile(atPath: sibling) ? (sibling as NSString).standardizingPath : nil
+        }
+        let finalArgs = [real] + AgentWrapper.arguments(args: args, env: env, cliPath: cliPath)
+        var cArgs: [UnsafeMutablePointer<CChar>?] = finalArgs.map { strdup($0) }
+        cArgs.append(nil)
+        execv(real, &cArgs)
+        fputs("vmux: could not start \(real): \(String(cString: strerror(errno)))\n", stderr)
+        exit(126)
+    }
+
+    private static func openConnection(socketPath: String, timeout: TimeInterval? = nil) throws -> Int32 {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        defer { close(fd) }
 
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        if let timeout {
+            let whole = Int(timeout)
+            var tv = timeval(tv_sec: whole, tv_usec: Int32((timeout - TimeInterval(whole)) * 1_000_000))
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)
@@ -304,8 +482,16 @@ struct VmuxCLI {
             }
         }
         guard connectRes == 0 else {
-            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .ECONNREFUSED)
+            let err = errno
+            close(fd)
+            throw POSIXError(POSIXErrorCode(rawValue: err) ?? .ECONNREFUSED)
         }
+        return fd
+    }
+
+    private static func sendRequest(_ request: VmuxRequest, socketPath: String, timeout: TimeInterval? = nil) throws -> VmuxResponse {
+        let fd = try openConnection(socketPath: socketPath, timeout: timeout)
+        defer { close(fd) }
 
         var payload = try JSONEncoder().encode(request)
         payload.append(UInt8(ascii: "\n"))
@@ -376,6 +562,20 @@ struct VmuxCLI {
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events
+          vmux browser wait --selector <css|@ref> | --gone <css> | --text <t> | --url-contains <s> | --load [--timeout ms]
+          vmux browser text|html [target] | title | press <key> | select <target> <value>
+          vmux browser check|uncheck|hover|scroll <target> | dialog accept|dismiss|status [--text t]
+          vmux browser open <url> --profile <name>
+          vmux events --follow [--names agent,surface] [--after-seq N]
+          vmux capabilities | shortcuts
+          vmux windows | new-window [--cwd dir] | focus-window <window:N> | close-window [window:N]
+          vmux move-to-window <window:N|new> [--workspace ref]
+          vmux find <text> [--previous] | find --close
+          vmux move-workspace <position|first|last|up|down> [--workspace ref]
+          vmux group <name> | --clear [--workspace ref]
+          vmux set-status <key> <value> | clear-status [key]
+          vmux set-progress <0..1> [--label text] | clear-progress
+          vmux log <message> [--level info|warn|error]
           vmux fork [--worktree] [--name <name>]
           vmux hooks setup
           vmux agent-teams [<agent-cmd...>]

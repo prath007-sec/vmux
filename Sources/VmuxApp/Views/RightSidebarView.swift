@@ -2,6 +2,7 @@ import SwiftUI
 
 struct RightSidebarView: View {
     @Bindable var store: AppStore
+    @Environment(\.vmuxWindowID) private var windowID
 
     var body: some View {
         VStack(spacing: 0) {
@@ -200,12 +201,12 @@ struct RightSidebarView: View {
     // MARK: - Files Explorer
 
     private var fileTreeInspectorView: some View {
-        let rootPath = store.focusedSurface?.cwd ?? NSHomeDirectory()
+        let rootPath = store.focusedSurface(in: windowID)?.cwd ?? NSHomeDirectory()
         return VStack(spacing: 0) {
             HStack(spacing: 6) {
                 NativeFolderIconView(path: rootPath)
                     .scaleEffect(0.85)
-                Text(store.focusedSurface?.shortCWD ?? "~")
+                Text(store.focusedSurface(in: windowID)?.shortCWD ?? "~")
                     .font(.system(size: 11.5, weight: .semibold, design: .monospaced))
                     .foregroundStyle(VmuxTheme.textPrimary)
                     .lineLimit(1)
@@ -265,7 +266,7 @@ struct RightSidebarView: View {
 
     private var notesAndTodosView: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if let ws = store.selectedWorkspace {
+            if let ws = store.selectedWorkspace(in: windowID) {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("WORKSPACE NOTES")
                         .font(.system(size: 10, weight: .semibold))

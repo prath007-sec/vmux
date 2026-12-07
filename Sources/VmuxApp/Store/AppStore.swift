@@ -25,7 +25,24 @@ final class AppStore {
     var workspaces: [WorkspaceModel] = []
     var paneGroups: [UUID: PaneGroupModel] = [:]
     var surfaces: [UUID: SurfaceModel] = [:]
-    var selectedWorkspaceID: UUID?
+    /// Which window each workspace is in, and each window's selection.
+    var windowLayout = WindowLayout()
+    var fullScreenWindows: Set<UUID> = []
+    @ObservationIgnored var windowRefs: [UUID: NSWindow] = [:]
+    @ObservationIgnored var requestedWindows: Set<UUID> = []
+    /// Window positions read from the saved state, applied as each window appears.
+    @ObservationIgnored var savedWindowFrames: [UUID: String] = [:]
+    /// Opens a window for an ID; supplied by the first window's view.
+    @ObservationIgnored var openWindowAction: ((UUID) -> Void)?
+    /// True once the app has begun quitting, when closing windows must not rearrange anything.
+    @ObservationIgnored var isTerminating = false
+
+    /// The selected workspace of the window with keyboard focus. Assigning a workspace
+    /// selects it in whichever window it lives in.
+    var selectedWorkspaceID: UUID? {
+        get { windowLayout.selected(in: windowLayout.activeWindowID, order: workspaces.map(\.id)) }
+        set { if let newValue { windowLayout.select(newValue) } }
+    }
     var notifications: [VmuxNotification] = []
 
     // Chrome & Layout State
@@ -83,7 +100,12 @@ final class AppStore {
     var showSettingsSheet: Bool = false
     var themePreset: VmuxThemePreset = .matteDark
     var autoResumeAgents: Bool = false
-    var notifyMinSeconds: Int = 10
+    var notifyMinSeconds: Int = 10 {
+        didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
+    }
+    var notificationCommand: String = ""
+    /// Shortcut overrides from the config file, by action id.
+    var shortcutOverrides: [String: String] = [:]
     var defaultBrowserURL: String = "https://www.google.com"
     var defaultSSHTransport: String = "ssh"
     var browserBookmarks: [BrowserBookmarkItem] = []
@@ -148,7 +170,9 @@ final class AppStore {
     let ghosttyConfig = GhosttyUserConfig.load()
 
     @ObservationIgnored
-    var terminalControllers: [UUID: TerminalPaneController] = [:]
+    var terminalControllers: [UUID: any TerminalEngine] = [:]
+    /// The engine new terminal panes are created with (`terminalEngine` in the config).
+    var terminalEngineKind: TerminalEngineKind = .fallback
 
     @ObservationIgnored
     var browserControllers: [UUID: BrowserPaneController] = [:]
@@ -164,9 +188,15 @@ final class AppStore {
 
     @ObservationIgnored
     var initializedPortBaseline: Set<UUID> = []
+    /// Connection order of the last shell or agent message applied to each surface.
+    var lastAppliedSequence: [UUID: UInt64] = [:]
 
     @ObservationIgnored
     var lastPersistenceSaveDate: Date = .distantPast
+    /// Profile for the next browser pane to be created; consumed when it is.
+    @ObservationIgnored var nextBrowserProfile: String? = nil
+    @ObservationIgnored let stateWriter = StateFileWriter()
+    @ObservationIgnored let scrollbackStore = ScrollbackStore(directory: VmuxPaths.scrollbackDirectory)
 
     @ObservationIgnored
     var socketServer: VmuxSocketServer?
@@ -198,12 +228,14 @@ final class AppStore {
     init() {
         setupNotificationsIfBundled()
         dailyTokensDate = Self.todayDateString()
+        // Settings first: restoring panes depends on some of them (auto-resume, for one).
+        reloadConfiguration()
         if !loadPersistedState() {
             setupDefaultsForFreshLaunch()
             _ = createWorkspace(customName: nil, cwd: NSHomeDirectory(), select: true)
         }
         reloadConfiguration()
-        _ = installHooksAndSkill()
+        if !VmuxPaths.isIsolatedProfile { _ = installHooksAndSkill() }
         refreshRunningApps()
         startTelemetryLoop()
         startFocusTimerLoop()
@@ -213,8 +245,8 @@ final class AppStore {
     // MARK: - Computed Selections
 
     var selectedWorkspace: WorkspaceModel? {
-        guard let id = selectedWorkspaceID else { return workspaces.first }
-        return workspaces.first(where: { $0.id == id }) ?? workspaces.first
+        guard let id = selectedWorkspaceID else { return nil }
+        return workspaces.first(where: { $0.id == id })
     }
 
     var focusedPaneGroup: PaneGroupModel? {
@@ -241,7 +273,7 @@ final class AppStore {
 
     // MARK: - Controller Accessors
 
-    func terminalController(for surfaceID: UUID) -> TerminalPaneController? {
+    func terminalController(for surfaceID: UUID) -> (any TerminalEngine)? {
         terminalControllers[surfaceID]
     }
 
@@ -256,7 +288,8 @@ final class AppStore {
         customName: String? = nil,
         cwd: String? = nil,
         command: String? = nil,
-        select: Bool = true
+        select: Bool = true,
+        inWindow: UUID? = nil
     ) -> WorkspaceModel {
         let wsNum = nextWorkspaceNum; nextWorkspaceNum += 1
         let paneNum = nextPaneNum; nextPaneNum += 1
@@ -291,6 +324,7 @@ final class AppStore {
 
         createTerminalController(for: surface, paneID: paneID, workspaceID: workspaceID)
         workspaces.append(workspace)
+        windowLayout.assign(workspaceID, to: inWindow ?? windowLayout.activeWindowID)
 
         if select {
             selectedWorkspaceID = workspaceID
@@ -317,6 +351,8 @@ final class AppStore {
     func selectWorkspace(_ id: UUID) {
         guard let ws = workspaces.first(where: { $0.id == id }) else { return }
         selectedWorkspaceID = ws.id
+        let home = windowLayout.window(of: ws.id)
+        if home != windowLayout.activeWindowID { focusWindow(home) }
         if let pg = paneGroups[ws.focusedPaneID] {
             clearAttention(forSurfaceID: pg.selectedSurfaceID)
             recordFocusHistory(workspaceID: ws.id, paneID: pg.id, surfaceID: pg.selectedSurfaceID)
@@ -327,8 +363,10 @@ final class AppStore {
     }
 
     func selectWorkspace(at index: Int) {
-        guard index >= 0 && index < workspaces.count else { return }
-        selectWorkspace(workspaces[index].id)
+        // Numbered within the window that has focus.
+        let mine = workspaces(in: windowLayout.activeWindowID)
+        guard index >= 0 && index < mine.count else { return }
+        selectWorkspace(mine[index].id)
     }
 
     func startRenamingSelectedWorkspace() {
@@ -370,13 +408,25 @@ final class AppStore {
         notifications.removeAll { $0.workspaceID == id }
         focusHistory.removeAll { $0.workspaceID == id }
         focusHistoryIndex = min(focusHistoryIndex, focusHistory.count - 1)
+        let home = windowLayout.window(of: id)
+        let wasSelected = windowLayout.selected(in: home, order: workspaces.map(\.id)) == id
+        windowLayout.removeWorkspace(id, order: workspaces.map(\.id))
         workspaces.remove(at: idx)
 
-        if workspaces.isEmpty {
-            _ = createWorkspace(cwd: NSHomeDirectory(), select: true)
-        } else if selectedWorkspaceID == id {
-            let nextIdx = min(idx, workspaces.count - 1)
-            selectWorkspace(workspaces[nextIdx].id)
+        if workspaces(in: home).isEmpty {
+            // A window with nothing left closes, unless it is the only one.
+            if windowLayout.windowIDs.count > 1 {
+                closeWindow(home)
+            } else {
+                _ = createWorkspace(cwd: NSHomeDirectory(), select: true, inWindow: home)
+            }
+        } else if wasSelected, let next = selectedWorkspace(in: home), let pg = paneGroups[next.focusedPaneID] {
+            // The layout already picked the neighbour in the same window.
+            clearAttention(forSurfaceID: pg.selectedSurfaceID)
+            if home == windowLayout.activeWindowID {
+                recordFocusHistory(workspaceID: next.id, paneID: pg.id, surfaceID: pg.selectedSurfaceID)
+                focusNativeView(forSurfaceID: pg.selectedSurfaceID)
+            }
         }
     }
 
@@ -797,6 +847,9 @@ final class AppStore {
 
     func closeFindBar() {
         showFindBar = false
+        if let surf = focusedSurface, let term = terminalControllers[surf.id] {
+            term.clearSearch()
+        }
         findMatchCount = 0
         findPreviewLine = ""
         if let sid = focusedSurface?.id {
@@ -825,24 +878,33 @@ final class AppStore {
             return
         }
         guard let term = terminalControllers[surf.id] else { return }
-        let lines = term.readScreenText(maxLines: 500)
-            .split(separator: "\n", omittingEmptySubsequences: false)
-            .map(String.init)
-        let matching = lines.filter { $0.range(of: q, options: .caseInsensitive) != nil }
-        findMatchCount = matching.count
-        guard !matching.isEmpty else {
-            findCurrentIndex = 0
-            findPreviewLine = "No matches in recent buffer"
-            return
-        }
-        if resetIndex {
-            findCurrentIndex = matching.count
-        } else {
-            let zeroBased = max(findCurrentIndex - 1, 0)
-            let nextZero = (zeroBased + (forward ? 1 : -1) + matching.count) % matching.count
-            findCurrentIndex = nextZero + 1
-        }
-        findPreviewLine = matching[max(findCurrentIndex - 1, 0)].trimmingCharacters(in: .whitespaces)
+        // Search the terminal itself, scrollback included.
+        let result = term.search(q, forward: forward, restart: resetIndex)
+        findMatchCount = result.total
+        findCurrentIndex = result.current
+        findPreviewLine = result.found ? "" : "No matches"
+    }
+
+    // MARK: - Workspace order and groups
+
+    /// Moves a workspace to `index` in the sidebar order (clamped to the list).
+    @discardableResult
+    func moveWorkspace(_ id: UUID, toIndex index: Int) -> Bool {
+        guard let from = workspaces.firstIndex(where: { $0.id == id }) else { return false }
+        let target = WorkspaceOrder.clamped(index, count: workspaces.count)
+        guard target != from else { return true }
+        let ws = workspaces.remove(at: from)
+        workspaces.insert(ws, at: target)
+        VmuxEventBus.shared.publish("workspace.reordered", workspaceID: id, payload: ["index": "\(target + 1)"])
+        savePersistedState()
+        return true
+    }
+
+    func moveSelectedWorkspace(by delta: Int) {
+        // Up and down mean among the workspaces of the same window.
+        guard let id = selectedWorkspaceID,
+              let target = windowLayout.moveTarget(for: id, by: delta, order: workspaces.map(\.id)) else { return }
+        moveWorkspace(id, toIndex: target)
     }
 
     func adjustFontSize(delta: CGFloat) {
@@ -1051,6 +1113,7 @@ final class AppStore {
         let mappedFocused = paneIDRemap[pws.focusedPaneID]
         ws.focusedPaneID = (mappedFocused != nil && ws.root.contains(paneID: mappedFocused!)) ? mappedFocused! : firstPane
         workspaces.append(ws)
+        windowLayout.assign(ws.id, to: windowLayout.activeWindowID)
         if select {
             selectWorkspace(ws.id)
         }
@@ -1187,8 +1250,10 @@ final class AppStore {
         )
         drag.currentPoint = pointInWindow
 
+        // Frames are in window coordinates, so only the window the drag began in is tested.
+        let dragWindow = windowLayout.window(of: sourceWorkspaceID)
         if showSidebar,
-           let matchedWS = workspaces.first(where: { ws in
+           let matchedWS = workspaces(in: dragWindow).first(where: { ws in
                ws.id != sourceWorkspaceID && (workspaceRowFramesInWindow[ws.id]?.contains(pointInWindow) == true)
            }) {
             drag.targetWorkspaceID = matchedWS.id
@@ -1202,7 +1267,7 @@ final class AppStore {
         drag.targetPaneID = nil
         drag.targetZone = nil
 
-        if let ws = selectedWorkspace {
+        if let ws = selectedWorkspace(in: dragWindow) {
             let visiblePaneIDs = ws.zoomedPaneID.map { [$0] } ?? ws.paneIDs
             let sourceCount = paneGroups[sourcePaneID]?.surfaceIDs.count ?? 0
             let isSourcePaneCollapsed = (sourceWorkspaceID == ws.id) && (ws.paneIDs.count > 1) && (sourceCount <= 1)
@@ -1520,6 +1585,12 @@ final class AppStore {
         if let minSec = cfg.notifyMinSeconds, minSec >= 1 {
             notifyMinSeconds = minSec
         }
+        if let cmd = cfg.notificationCommand {
+            notificationCommand = cmd
+        }
+        if let raw = cfg.socketAccess, let mode = VmuxSocketServer.AccessMode(rawValue: raw) {
+            VmuxSocketServer.accessMode = mode
+        }
         if let url = cfg.defaultBrowserURL, !url.isEmpty {
             defaultBrowserURL = url
         }
@@ -1527,13 +1598,19 @@ final class AppStore {
             defaultSSHTransport = transport
         }
         globalUserCommands = cfg.commands ?? []
+        shortcutOverrides = cfg.shortcuts ?? [:]
+        let engine = TerminalEngineKind.resolve(cfg.terminalEngine)
+        terminalEngineKind = engine.kind
+        if let warning = engine.warning {
+            recordEvent("config.warning", detail: warning)
+        }
     }
 
     func setThemePreset(_ preset: VmuxThemePreset) {
         themePreset = preset
         let bg = NSColor.fromHex(preset == .matteDark ? ghosttyConfig.backgroundHex : preset.canvasHex)
         for controller in terminalControllers.values {
-            controller.terminalView.nativeBackgroundColor = bg.withAlphaComponent(0.999)
+            controller.backgroundColor = bg.withAlphaComponent(0.999)
             controller.refreshSizeAndDisplay()
         }
     }
@@ -1616,6 +1693,7 @@ final class AppStore {
         if eventLog.count > 200 {
             eventLog.removeLast(eventLog.count - 200)
         }
+        VmuxEventBus.shared.publish(kind, workspaceID: workspaceID, payload: ["detail": detail])
     }
 
     func spawnSubagentFromUI() {
@@ -2123,12 +2201,22 @@ final class AppStore {
             && (paneGroups[paneID]?.selectedSurfaceID == surfaceID)
             && NSApp.isActive
 
-        if source == "shell-hook" && isFocusedNow {
-            return
+        let now = Date()
+        let isRepeat = notifications.prefix(8).contains {
+            $0.surfaceID == surfaceID && $0.title == title && $0.body == body
+                && now.timeIntervalSince($0.timestamp) < 3
         }
+        let effects = NotificationPolicy.effects(for: .init(
+            source: source,
+            isFocused: isFocusedNow,
+            appIsActive: NSApp.isActive,
+            agentIsReporting: surfaces[surfaceID]?.agentState != nil,
+            isRepeat: isRepeat
+        ))
+        guard effects.record else { return }
 
         if let surf = surfaces[surfaceID] {
-            surf.needsAttention = !isFocusedNow || source == "cli"
+            surf.needsAttention = effects.markUnread
             surf.attentionReason = body.isEmpty ? title : body
         }
 
@@ -2138,18 +2226,44 @@ final class AppStore {
             surfaceID: surfaceID,
             title: title,
             body: body,
-            isRead: isFocusedNow && source != "cli",
+            isRead: !effects.markUnread,
             source: source
         )
         notifications.insert(item, at: 0)
         if notifications.count > 100 {
             notifications.removeLast(notifications.count - 100)
         }
+        // Lengths only: notification text can hold anything an agent or program printed.
+        VmuxEventBus.shared.publish("notification.created", workspaceID: workspaceID, surfaceID: surfaceID, payload: [
+            "source": source, "unread": effects.markUnread ? "true" : "false",
+            "title_length": "\(title.count)", "body_length": "\(body.count)"
+        ])
 
-        if !NSApp.isActive {
+        if effects.requestAttention {
             NSApp.requestUserAttention(.informationalRequest)
         }
-        postSystemNotificationIfAvailable(title: title, body: body)
+        if effects.banner {
+            postSystemNotificationIfAvailable(title: title, body: body)
+            runNotificationCommand(title: title, body: body, source: source)
+        }
+    }
+
+    /// Runs the user's own notification command, if they set one, without waiting for it.
+    private func runNotificationCommand(title: String, body: String, source: String) {
+        let command = notificationCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", command]
+        var env = ProcessInfo.processInfo.environment
+        env["VMUX_NOTIFICATION_TITLE"] = title
+        env["VMUX_NOTIFICATION_BODY"] = body
+        env["VMUX_NOTIFICATION_SOURCE"] = source
+        proc.environment = env
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
     }
 
     func toggleUnreadOnFocusedSurface() {
@@ -2231,7 +2345,18 @@ final class AppStore {
             return unread.body.isEmpty ? unread.title : unread.body
         }
         guard let primary = primarySurface(for: workspace) else { return "~" }
-        var parts: [String] = [primary.shortCWD]
+        var parts: [String] = []
+        if let label = agentStatusLabel(for: workspace) {
+            parts.append(label)
+        }
+        if let progress = workspace.progress {
+            let percent = "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
+            parts.append(workspace.progressLabel.map { "\($0) \(percent)" } ?? percent)
+        }
+        for key in workspace.statusEntries.keys.sorted() {
+            if let value = workspace.statusEntries[key], !value.isEmpty { parts.append(value) }
+        }
+        parts.append(primary.shortCWD)
         if let branch = primary.gitBranch {
             parts.append(branch + (primary.gitDirty ? "*" : ""))
         }
@@ -2308,7 +2433,7 @@ final class AppStore {
         workspaceID: UUID,
         restoredScrollback: String? = nil
     ) {
-        let controller = TerminalPaneController(
+        let controller = TerminalEngineFactory.make(terminalEngineKind, TerminalEngineRequest(
             surfaceID: surface.id,
             surfaceShortNumber: surface.shortNumber,
             paneID: paneID,
@@ -2317,7 +2442,7 @@ final class AppStore {
             ghosttyConfig: ghosttyConfig,
             customCommand: surface.customCommand,
             restoredScrollback: restoredScrollback
-        )
+        ))
         controller.onTitleChange = { [weak self] title in
             self?.surfaces[surface.id]?.terminalTitle = title
         }
@@ -2339,6 +2464,7 @@ final class AppStore {
         }
         controller.onProcessExit = { [weak self] _ in
             self?.surfaces[surface.id]?.isProcessRunning = false
+            self?.surfaces[surface.id]?.resetReportedState()
         }
         controller.onFocusRequest = { [weak self] in
             guard let self else { return }
@@ -2354,7 +2480,22 @@ final class AppStore {
     }
 
     func createBrowserController(for surface: SurfaceModel, paneID: UUID, workspaceID: UUID) {
-        let controller = BrowserPaneController(surfaceID: surface.id, paneID: paneID, initialURL: surface.urlString)
+        if let pending = nextBrowserProfile {
+            surface.browserProfile = BrowserProfile.isDefault(pending) ? nil : pending
+            nextBrowserProfile = nil
+        }
+        let controller = BrowserPaneController(
+            surfaceID: surface.id, paneID: paneID, initialURL: surface.urlString, profile: surface.browserProfile
+        )
+        controller.onOpenInNewTab = { [weak self] url in
+            guard let self else { return }
+            // A page that opens a window gets a new tab beside it, in the same profile.
+            let wsID = self.findWorkspaceID(forSurfaceID: surface.id) ?? workspaceID
+            let targetPane = self.findPaneID(forSurfaceID: surface.id, in: wsID) ?? paneID
+            self.nextBrowserProfile = surface.browserProfile
+            _ = self.addSurface(in: wsID, paneID: targetPane, kind: .browser, url: url)
+            self.nextBrowserProfile = nil
+        }
         controller.onMetadataChange = { [weak self] url, title in
             self?.surfaces[surface.id]?.urlString = url
             self?.surfaces[surface.id]?.pageTitle = title
@@ -2381,6 +2522,7 @@ final class AppStore {
         browserControllers.removeValue(forKey: surfaceID)
         surfaces.removeValue(forKey: surfaceID)
         initializedPortBaseline.remove(surfaceID)
+        lastAppliedSequence.removeValue(forKey: surfaceID)
     }
 
     func findWorkspaceID(forSurfaceID surfaceID: UUID) -> UUID? {
@@ -2663,7 +2805,7 @@ final class AppStore {
     // MARK: - Socket Server & Notifications
 
     func startSocketServer() {
-        let server = VmuxSocketServer(socketPath: VmuxDefaults.socketPath) { [weak self] request in
+        let server = VmuxSocketServer(socketPath: VmuxDefaults.socketPath, eventBus: .shared) { [weak self] request in
             guard let self else {
                 return .failure(id: request.id, error: "App store deallocated")
             }
@@ -2679,6 +2821,7 @@ final class AppStore {
     }
 
     func shutdown() {
+        isTerminating = true
         savePersistedState()
         telemetryTask?.cancel()
         focusTimerTask?.cancel()

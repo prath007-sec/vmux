@@ -115,11 +115,60 @@ public struct VmuxRequest: Codable, Sendable {
     public let id: String
     public let command: String
     public let params: [String: String]
+    /// True when the request used the second wire format (`method`, typed params), which is
+    /// answered with `result` and a structured `error`.
+    public let isV2: Bool
 
     public init(id: String = UUID().uuidString, command: String, params: [String: String] = [:]) {
         self.id = id
         self.command = command
         self.params = params
+        self.isV2 = false
+    }
+
+    private enum CodingKeys: String, CodingKey { case id, command, method, params }
+
+    /// Accepts both wire formats:
+    /// - v1: `{"id": "...", "command": "send", "params": {"text": "hi"}}`
+    /// - v2: `{"id": 7, "method": "send", "params": {"text": "hi", "newline": false}}`
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        if let s = try? c.decode(String.self, forKey: .id) {
+            id = s
+        } else if let n = try? c.decode(Int.self, forKey: .id) {
+            id = String(n)
+        } else {
+            id = UUID().uuidString
+        }
+        if let method = try c.decodeIfPresent(String.self, forKey: .method) {
+            // Either `workspace.list` or `list_workspaces` style is taken as the command name.
+            command = method
+            isV2 = true
+        } else {
+            command = try c.decode(String.self, forKey: .command)
+            isV2 = false
+        }
+        let raw = try c.decodeIfPresent([String: JSONValue].self, forKey: .params) ?? [:]
+        var flat: [String: String] = [:]
+        for (key, value) in raw {
+            switch value {
+            case .string(let s): flat[key] = s
+            case .int(let i): flat[key] = String(i)
+            case .double(let d): flat[key] = String(d)
+            case .bool(let b): flat[key] = b ? "true" : "false"
+            case .null: break
+            case .array, .object:
+                if let data = try? JSONEncoder().encode(value) { flat[key] = String(decoding: data, as: UTF8.self) }
+            }
+        }
+        params = flat
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id)
+        try c.encode(command, forKey: .command)
+        try c.encode(params, forKey: .params)
     }
 }
 
@@ -128,19 +177,45 @@ public struct VmuxResponse: Codable, Sendable {
     public let ok: Bool
     public let error: String?
     public let data: JSONValue?
+    /// A short machine-readable reason for a failure, such as `unknown_method`.
+    public let code: String?
 
-    public init(id: String, ok: Bool, error: String? = nil, data: JSONValue? = nil) {
+    public init(id: String, ok: Bool, error: String? = nil, data: JSONValue? = nil, code: String? = nil) {
         self.id = id
         self.ok = ok
         self.error = error
         self.data = data
+        self.code = code
     }
 
     public static func success(id: String, data: JSONValue? = nil) -> VmuxResponse {
         VmuxResponse(id: id, ok: true, error: nil, data: data)
     }
 
-    public static func failure(id: String, error: String) -> VmuxResponse {
-        VmuxResponse(id: id, ok: false, error: error, data: nil)
+    public static func failure(id: String, error: String, code: String? = nil) -> VmuxResponse {
+        VmuxResponse(id: id, ok: false, error: error, data: nil, code: code)
+    }
+
+    /// The second wire format: `{"id", "ok", "result"}` or `{"id", "ok", "error": {"code", "message"}}`.
+    public func encodedV2() -> Data {
+        var obj: [String: JSONValue] = ["id": .string(id), "ok": .bool(ok)]
+        if ok {
+            obj["result"] = data ?? .object([:])
+        } else {
+            obj["error"] = .object([
+                "code": .string(code ?? VmuxResponse.inferCode(from: error ?? "")),
+                "message": .string(error ?? "Request failed")
+            ])
+        }
+        return (try? JSONEncoder().encode(JSONValue.object(obj))) ?? Data("{}".utf8)
+    }
+
+    static func inferCode(from message: String) -> String {
+        let m = message.lowercased()
+        if m.hasPrefix("unknown command") { return "unknown_method" }
+        if m.contains("not found") || m.hasPrefix("unknown ") { return "not_found" }
+        if m.contains("missing") || m.contains("malformed") || m.contains("invalid") { return "invalid_params" }
+        if m.contains("not allowed") { return "forbidden" }
+        return "failed"
     }
 }

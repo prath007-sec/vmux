@@ -96,6 +96,9 @@ struct PersistedSurface: Codable, Equatable, Sendable {
     var lastAgentProvider: String? = nil
     var lastAgentSessionID: String? = nil
     var autoResumeCommand: String? = nil
+    /// Whether an agent was open in the pane when this was saved; decides if it is resumed.
+    var agentActiveAtSave: Bool? = nil
+    var browserProfile: String? = nil
 }
 
 extension PersistedSurface {
@@ -110,7 +113,10 @@ extension PersistedSurface {
             scrollbackSnapshot: scrollbackSnapshot,
             lastAgentProvider: s.lastAgentProvider,
             lastAgentSessionID: s.lastAgentSessionID,
-            autoResumeCommand: s.autoResumeCommand
+            autoResumeCommand: s.autoResumeCommand,
+            // Only known for agents that report through hooks (those have a session ID).
+            agentActiveAtSave: s.lastAgentSessionID == nil ? nil : (s.agentState != nil),
+            browserProfile: s.browserProfile
         )
     }
 }
@@ -118,7 +124,32 @@ extension PersistedSurface {
 struct PersistedPaneGroup: Codable, Equatable, Sendable {
     let id: UUID
     let selectedSurfaceID: UUID
-    let surfaces: [PersistedSurface]
+    var surfaces: [PersistedSurface]
+}
+
+extension PersistedSurface {
+    /// The same surface without its output text, which is stored in a file of its own.
+    var withoutScrollback: PersistedSurface {
+        var copy = self
+        copy.scrollbackSnapshot = nil
+        return copy
+    }
+}
+
+extension PersistedWorkspace {
+    /// Removes each pane's output text, handing it to `collect` on the way.
+    func strippingScrollback(_ collect: (UUID, String) -> Void = { _, _ in }) -> PersistedWorkspace {
+        var copy = self
+        copy.panes = panes.map { pane in
+            var p = pane
+            p.surfaces = pane.surfaces.map { surface in
+                if let text = surface.scrollbackSnapshot { collect(surface.id, text) }
+                return surface.withoutScrollback
+            }
+            return p
+        }
+        return copy
+    }
 }
 
 struct PersistedWorkspace: Codable, Equatable, Sendable {
@@ -132,7 +163,9 @@ struct PersistedWorkspace: Codable, Equatable, Sendable {
     var sshTransport: String? = nil
     let root: SplitNode
     let focusedPaneID: UUID
-    let panes: [PersistedPaneGroup]
+    var panes: [PersistedPaneGroup]
+    /// The window this workspace was in; absent in files from before there were several.
+    var windowID: UUID? = nil
 }
 
 struct PersistedAppState: Codable, Equatable, Sendable {
@@ -150,6 +183,10 @@ struct PersistedAppState: Codable, Equatable, Sendable {
     var tokenResetCutoffTimestamp: Double?
     var selectedWorkspaceID: UUID?
     var workspaces: [PersistedWorkspace]
+    /// Recently closed tabs and workspaces, so "reopen closed" still works after a restart.
+    var closedHistory: [ClosedItemEntry]? = nil
+    /// Open windows with their selection and position; absent in older files.
+    var windows: [WindowLayout.Saved]? = nil
 }
 
 enum RightSidebarTab: String, CaseIterable, Sendable {
@@ -187,7 +224,7 @@ struct VmuxEventEntry: Identifiable, Codable, Equatable, Sendable {
     let timestamp: Date
 }
 
-enum ClosedItemEntry: Sendable {
+enum ClosedItemEntry: Codable, Equatable, Sendable {
     case surface(PersistedSurface, workspaceID: UUID, paneID: UUID)
     case workspace(PersistedWorkspace)
 }

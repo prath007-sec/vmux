@@ -5,10 +5,16 @@ import VmuxProtocol
 /// Unix-domain control socket: one JSON request line in, one JSON response line out, then close.
 ///
 /// - Each connection is served on its own work item, so a client that connects and never
-///   writes cannot hold up the others; it is dropped after `readTimeout`.
+///   writes cannot hold up the others; it is dropped after `readTimeout`. Connections are
+///   driven by readiness events, so none of them ties up a thread while it waits.
 /// - Only processes running as the same user are served.
 /// - A socket another live instance is listening on is never taken over.
 final class VmuxSocketServer {
+    /// Order in which the current request's connection was accepted (1, 2, 3, ...); 0 outside
+    /// a request. Requests are handled concurrently, so a handler that must not apply an
+    /// older message over a newer one compares these.
+    @TaskLocal static var connectionSequence: UInt64 = 0
+
     enum StartError: Error, LocalizedError {
         case pathTooLong
         case socketInUse(String)
@@ -24,24 +30,32 @@ final class VmuxSocketServer {
     }
 
     private let socketPath: String
-    private let readTimeout: TimeInterval
-    private let maxLineBytes: Int
-    private let handler: @MainActor (VmuxRequest) async -> VmuxResponse
+    fileprivate let readTimeout: TimeInterval
+    fileprivate let idleTimeout: TimeInterval
+    fileprivate let eventBus: VmuxEventBus?
+    fileprivate let maxLineBytes: Int
+    fileprivate let handler: @MainActor (VmuxRequest) async -> VmuxResponse
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
     /// Inode of the socket file this instance created; guards against unlinking someone else's.
     private var boundInode: ino_t?
+    /// Only touched on `acceptQueue`.
+    private var acceptedCount: UInt64 = 0
     private let acceptQueue = DispatchQueue(label: "dev.vmux.socket-server.accept", qos: .userInitiated)
-    private let clientQueue = DispatchQueue(label: "dev.vmux.socket-server.clients", qos: .userInitiated, attributes: .concurrent)
+    fileprivate let clientQueue = DispatchQueue(label: "dev.vmux.socket-server.clients", qos: .userInitiated, attributes: .concurrent)
 
     init(
         socketPath: String,
         readTimeout: TimeInterval = 5,
+        idleTimeout: TimeInterval = 30,
+        eventBus: VmuxEventBus? = nil,
         maxLineBytes: Int = 4 * 1024 * 1024,
         handler: @escaping @MainActor (VmuxRequest) async -> VmuxResponse
     ) {
         self.socketPath = socketPath
         self.readTimeout = readTimeout
+        self.idleTimeout = idleTimeout
+        self.eventBus = eventBus
         self.maxLineBytes = maxLineBytes
         self.handler = handler
     }
@@ -91,7 +105,7 @@ final class VmuxSocketServer {
             boundInode = created.st_ino
         }
 
-        guard listen(fd, 64) == 0 else {
+        guard listen(fd, 128) == 0 else {
             let err = errno
             close(fd)
             unlinkIfOwned()
@@ -204,13 +218,16 @@ final class VmuxSocketServer {
                 close(clientFD)
                 continue
             }
-
-            let clientFlags = fcntl(clientFD, F_GETFL, 0)
-            if clientFlags >= 0 {
-                _ = fcntl(clientFD, F_SETFL, clientFlags & ~O_NONBLOCK)
+            if Self.accessMode == .descendants, !Self.peerIsDescendant(clientFD) {
+                close(clientFD)
+                continue
             }
+
+            // macOS refuses this option once the peer has hung up, which a client that sends
+            // and leaves at once (the shell integration) often has by now. Writing to such a
+            // socket would raise SIGPIPE and end the app, so it gets no reply at all.
             var noSigPipe: Int32 = 1
-            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            let canReply = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0
 
             let seconds = Int(readTimeout)
             var timeout = timeval(
@@ -220,74 +237,249 @@ final class VmuxSocketServer {
             setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
-            clientQueue.async { [weak self] in
-                self?.serve(fd: clientFD)
-            }
+            acceptedCount += 1
+            let sequence = acceptedCount
+            let connection = Connection(server: self, fd: clientFD, sequence: sequence, canReply: canReply)
+            connection.start()
         }
     }
 
-    private func serve(fd: Int32) {
-        var buffer = Data()
-        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
-        var newlineIndex: Data.Index?
+    /// One client connection, driven by read-readiness events so that no thread waits on it.
+    /// It takes any number of request lines, answering each in turn, until the client hangs
+    /// up or goes quiet. `subscribe` hands the socket to the event bus instead.
+    ///
+    /// Everything here runs on the connection's own serial queue.
+    private final class Connection: @unchecked Sendable {
+        private let server: VmuxSocketServer
+        private let fd: Int32
+        private let sequence: UInt64
+        private let canReply: Bool
+        private let queue: DispatchQueue
+        private var source: DispatchSourceRead?
+        private var sourceSuspended = false
+        private var timer: DispatchSourceTimer?
+        private var buffer = Data()
+        private var served = 0
+        private var peerClosed = false
+        private var finished = false
+        /// Set when the socket has been given to the event bus and must not be closed here.
+        private var handedOver = false
 
-        // Read until newline, EOF, timeout, or the size limit.
-        while newlineIndex == nil {
-            let n = read(fd, &chunk, chunk.count)
-            if n > 0 {
-                buffer.append(contentsOf: chunk[0..<n])
-                newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n"))
-                if newlineIndex == nil, buffer.count > maxLineBytes {
-                    Self.send(.failure(id: "unknown", error: "Request too large"), to: fd)
-                    close(fd)
+        init(server: VmuxSocketServer, fd: Int32, sequence: UInt64, canReply: Bool) {
+            self.server = server
+            self.fd = fd
+            self.sequence = sequence
+            self.canReply = canReply
+            self.queue = DispatchQueue(label: "dev.vmux.socket-server.connection", target: server.clientQueue)
+        }
+
+        /// Returns at once, so the accept loop is not held up by setting the connection up.
+        func start() {
+            queue.async { self.begin() }
+        }
+
+        private func begin() {
+            let flags = fcntl(fd, F_GETFL, 0)
+            _ = fcntl(fd, F_SETFL, (flags < 0 ? 0 : flags) | O_NONBLOCK)
+            let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+            // The closures keep the connection alive until it finishes.
+            source.setEventHandler { self.readAvailable() }
+            source.setCancelHandler { if !self.handedOver { close(self.fd) } }
+            self.source = source
+            armTimer(server.readTimeout)
+            source.resume()
+        }
+
+        private func armTimer(_ seconds: TimeInterval) {
+            timer?.cancel()
+            let timer = DispatchSource.makeTimerSource(queue: queue)
+            timer.schedule(deadline: .now() + seconds)
+            timer.setEventHandler { self.timedOut() }
+            timer.resume()
+            self.timer = timer
+        }
+
+        private func timedOut() {
+            guard !finished, !sourceSuspended else { return }
+            // Whatever arrived without a newline is taken as a final line.
+            peerClosed = true
+            processBuffer()
+        }
+
+        private func readAvailable() {
+            guard !finished else { return }
+            var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+            while true {
+                let n = read(fd, &chunk, chunk.count)
+                if n > 0 {
+                    buffer.append(contentsOf: chunk[0..<n])
+                    if buffer.count > server.maxLineBytes, buffer.firstIndex(of: UInt8(ascii: "\n")) == nil {
+                        reply(.failure(id: "unknown", error: "Request too large"), v2: false)
+                        finish()
+                        return
+                    }
+                } else if n < 0, errno == EINTR {
+                    continue
+                } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                    break
+                } else {
+                    peerClosed = true
+                    break
+                }
+            }
+            processBuffer()
+        }
+
+        private static func isBlank(_ data: Data) -> Bool {
+            data.allSatisfy { $0 == UInt8(ascii: " ") || $0 == UInt8(ascii: "\r") || $0 == UInt8(ascii: "\t") || $0 == UInt8(ascii: "\n") }
+        }
+
+        private func processBuffer() {
+            while !finished {
+                let line: Data
+                if let newline = buffer.firstIndex(of: UInt8(ascii: "\n")) {
+                    line = buffer.subdata(in: buffer.startIndex..<newline)
+                    buffer = buffer.subdata(in: buffer.index(after: newline)..<buffer.endIndex)
+                } else if peerClosed, !Self.isBlank(buffer) {
+                    line = buffer
+                    buffer = Data()
+                } else {
+                    if peerClosed { finish() }
                     return
                 }
-            } else if n < 0, errno == EINTR {
-                continue
-            } else {
-                break
+                if Self.isBlank(line) { continue }
+                handle(line)
+                return // continues from `handle` once the reply has gone out
             }
         }
 
-        guard !buffer.isEmpty else {
-            close(fd)
-            return
-        }
-        // No newline: accept a complete line only if the peer closed its side (EOF),
-        // which the read loop reports the same way as a timeout. A partial line that
-        // fails to decode is answered with an error below.
-        let lineData = newlineIndex.map { buffer.subdata(in: buffer.startIndex..<$0) } ?? buffer
-        guard lineData.count <= maxLineBytes else {
-            Self.send(.failure(id: "unknown", error: "Request too large"), to: fd)
-            close(fd)
-            return
+        private func handle(_ line: Data) {
+            guard line.count <= server.maxLineBytes else {
+                reply(.failure(id: "unknown", error: "Request too large"), v2: false)
+                finish()
+                return
+            }
+            guard let request = try? JSONDecoder().decode(VmuxRequest.self, from: line) else {
+                reply(.failure(id: "unknown", error: "Invalid JSON request", code: "invalid_request"), v2: false)
+                afterReply()
+                return
+            }
+            if request.command == "subscribe" || request.command == "events.stream" {
+                guard canReply, let bus = server.eventBus else {
+                    finish()
+                    return
+                }
+                let prefixes = (request.params["names"] ?? "").split(separator: ",")
+                    .map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+                // The bus writes with ordinary blocking calls, bounded by the send timeout.
+                let flags = fcntl(fd, F_GETFL, 0)
+                _ = fcntl(fd, F_SETFL, flags & ~O_NONBLOCK)
+                handedOver = true
+                finish()
+                bus.attach(fd: fd, afterSeq: request.params["after_seq"].flatMap { UInt64($0) }, prefixes: prefixes)
+                return
+            }
+
+            // Stop reading while the request is handled, so requests are answered in order.
+            source?.suspend()
+            sourceSuspended = true
+            timer?.cancel()
+            let handler = server.handler
+            let sequence = self.sequence
+            Task {
+                let response = await VmuxSocketServer.$connectionSequence.withValue(sequence) { await handler(request) }
+                self.queue.async {
+                    self.source?.resume()
+                    self.sourceSuspended = false
+                    self.reply(response, v2: request.isV2)
+                    self.afterReply()
+                }
+            }
         }
 
-        let handler = self.handler
-        Task {
-            let response: VmuxResponse
-            do {
-                let req = try JSONDecoder().decode(VmuxRequest.self, from: lineData)
-                response = await handler(req)
-            } catch {
-                response = .failure(id: "unknown", error: "Invalid JSON request: \(error.localizedDescription)")
+        private func afterReply() {
+            served += 1
+            guard !finished else { return }
+            if !canReply {
+                finish()
+                return
             }
-            Self.send(response, to: fd)
-            close(fd)
+            // After its first request a client may hold the connection open between requests.
+            armTimer(server.idleTimeout)
+            processBuffer()
+        }
+
+        private func reply(_ response: VmuxResponse, v2: Bool) {
+            guard canReply, !finished else { return }
+            guard var data = v2 ? response.encodedV2() : (try? JSONEncoder().encode(response)) else { return }
+            data.append(UInt8(ascii: "\n"))
+            let deadline = Date().addingTimeInterval(server.readTimeout)
+            data.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                var sent = 0
+                while sent < data.count {
+                    let n = write(fd, base.advanced(by: sent), data.count - sent)
+                    if n > 0 {
+                        sent += n
+                    } else if n < 0, errno == EINTR {
+                        continue
+                    } else if n < 0, errno == EAGAIN || errno == EWOULDBLOCK {
+                        // The client is not reading fast enough; wait for room, but not forever.
+                        let remaining = Int32(max(0, deadline.timeIntervalSinceNow) * 1000)
+                        var pfd = pollfd(fd: fd, events: Int16(POLLOUT), revents: 0)
+                        if remaining == 0 || poll(&pfd, 1, remaining) <= 0 { break }
+                    } else {
+                        break
+                    }
+                }
+            }
+        }
+
+        private func finish() {
+            guard !finished else { return }
+            finished = true
+            timer?.cancel()
+            timer = nil
+            if let source {
+                // A suspended source never runs its cancel handler.
+                if sourceSuspended { source.resume() }
+                sourceSuspended = false
+                source.cancel()
+            }
+            source = nil
         }
     }
 
-    private static func send(_ response: VmuxResponse, to fd: Int32) {
-        guard var outData = try? JSONEncoder().encode(response) else { return }
-        outData.append(UInt8(ascii: "\n"))
-        outData.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return }
-            var totalSent = 0
-            while totalSent < outData.count {
-                let written = write(fd, base.advanced(by: totalSent), outData.count - totalSent)
-                if written <= 0 { break }
-                totalSent += written
-            }
+    // MARK: - Access
+
+    enum AccessMode: String {
+        /// Any process running as the same user (the default).
+        case sameUser
+        /// Only processes started from inside the app: its shells and what they run.
+        case descendants
+    }
+
+    /// Set from the environment (`VMUX_SOCKET_ACCESS`) or the config file.
+    nonisolated(unsafe) static var accessMode: AccessMode =
+        AccessMode(rawValue: ProcessInfo.processInfo.environment["VMUX_SOCKET_ACCESS"] ?? "") ?? .sameUser
+
+    private static func peerIsDescendant(_ fd: Int32) -> Bool {
+        var pid: pid_t = 0
+        var len = socklen_t(MemoryLayout<pid_t>.size)
+        guard getsockopt(fd, SOL_LOCAL, LOCAL_PEERPID, &pid, &len) == 0, pid > 0 else { return false }
+        return isDescendant(pid, of: getpid())
+    }
+
+    static func isDescendant(_ pid: pid_t, of ancestor: pid_t) -> Bool {
+        var current = pid
+        let infoSize = Int32(MemoryLayout<proc_bsdinfo>.stride)
+        for _ in 0..<64 {
+            if current == ancestor { return true }
+            if current <= 1 { return false }
+            var info = proc_bsdinfo()
+            guard proc_pidinfo(current, PROC_PIDTBSDINFO, 0, &info, infoSize) == infoSize else { return false }
+            current = pid_t(info.pbi_ppid)
         }
+        return false
     }
 }

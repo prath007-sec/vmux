@@ -137,7 +137,13 @@ extension AppStore {
     /// instead of waiting for the next timer tick.
     func applyShellReport(_ report: ShellReport) -> Bool {
         guard let surf = surfaces[report.surfaceID], surf.kind == .terminal else { return false }
+        guard isNewestMessage(for: report.surfaceID) else { return true }
         surf.shellReportsActive = true
+        if report.event == .prompt {
+            // Back at the prompt, so any agent that ran here has gone, even if it was killed
+            // and never sent its own goodbye.
+            surf.agentState = nil
+        }
         surf.isCommandRunning = (report.event == .command)
         if let tty = report.tty {
             surf.ttyName = tty
@@ -148,6 +154,13 @@ extension AppStore {
         if report.event == .prompt {
             surf.lastExitCode = report.exitCode
         }
+        VmuxEventBus.shared.publish(
+            report.event == .prompt ? "surface.prompt" : "surface.command",
+            workspaceID: findWorkspaceID(forSurfaceID: surf.id), surfaceID: surf.id,
+            payload: report.event == .prompt
+                ? ["cwd": surf.cwd, "exit": report.exitCode.map(String.init) ?? ""]
+                : ["cwd": surf.cwd]
+        )
         let surfID = report.surfaceID
         let finishedCommand = report.event == .prompt
         let cwd = surf.cwd
@@ -159,5 +172,68 @@ extension AppStore {
             await self?.refreshPaneTelemetry(surfID)
         }
         return true
+    }
+
+    /// False when a message accepted later has already been applied to this surface. Requests
+    /// are handled concurrently, so two sent back to back can arrive here in either order.
+    func isNewestMessage(for surfaceID: UUID) -> Bool {
+        let sequence = VmuxSocketServer.connectionSequence
+        guard sequence > 0 else { return true }
+        if let last = lastAppliedSequence[surfaceID], sequence < last { return false }
+        lastAppliedSequence[surfaceID] = sequence
+        return true
+    }
+
+    /// Applies one agent hook: updates the pane's status, remembers the session so it can be
+    /// resumed, and raises a notification when the agent wants the user.
+    func applyAgentEvent(_ event: AgentHookEvent) -> Bool {
+        guard let surf = surfaces[event.surfaceID], surf.kind == .terminal else { return false }
+        guard isNewestMessage(for: event.surfaceID) else { return true }
+        let previous = surf.agentState
+        surf.agentState = AgentState.after(event.kind)
+        if event.kind != .sessionEnd {
+            surf.lastAgentProvider = event.provider
+            if let session = event.sessionID {
+                surf.lastAgentSessionID = session
+            }
+        }
+
+        VmuxEventBus.shared.publish(
+            "agent.hook.\(event.kind.rawValue)",
+            workspaceID: findWorkspaceID(forSurfaceID: surf.id), surfaceID: surf.id,
+            payload: ["provider": event.provider, "state": surf.agentState?.rawValue ?? "none",
+                      "session_id": event.sessionID ?? ""]
+        )
+
+        let title: String?
+        switch event.kind {
+        case .notification: title = "Agent needs input"
+        case .stop where previous == .working: title = "Agent finished"
+        default: title = nil
+        }
+        if let title,
+           let wsID = findWorkspaceID(forSurfaceID: surf.id),
+           let paneID = findPaneID(forSurfaceID: surf.id, in: wsID) {
+            triggerNotification(
+                workspaceID: wsID,
+                paneID: paneID,
+                surfaceID: surf.id,
+                title: title,
+                body: event.message ?? surf.displayTitle,
+                source: "agent"
+            )
+        }
+        return true
+    }
+
+    /// The most pressing agent status among a workspace's panes, for the sidebar.
+    func agentStatusLabel(for workspace: WorkspaceModel) -> String? {
+        let states = surfaces.values
+            .filter { $0.agentState != nil && findWorkspaceID(forSurfaceID: $0.id) == workspace.id }
+            .compactMap(\.agentState)
+        if states.contains(.needsInput) { return "Needs input" }
+        if states.contains(.working) { return "Working" }
+        if states.contains(.idle) { return "Idle" }
+        return nil
     }
 }

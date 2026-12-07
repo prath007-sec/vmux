@@ -109,6 +109,14 @@ enum TestSocket {
         try dead.start()
         // Simulate a crash: the listener goes away but the file stays.
         dead.abandonForTesting()
+        // The listening socket is closed asynchronously; wait until nothing answers.
+        let gone = Date().addingTimeInterval(2)
+        while Date() < gone {
+            let probe = TestSocket.connect(path)
+            if probe < 0 { break }
+            close(probe)
+            usleep(5_000)
+        }
         let server = TestSocket.makeServer(path)
         try server.start()
         defer { server.stop(); TestSocket.cleanUp(path) }
@@ -170,5 +178,49 @@ enum TestSocket {
         let n = read(fd, &byte, 1)   // returns 0 when the server hangs up
         #expect(n == 0)
         #expect(Date().timeIntervalSince(start) < 2.5)
+    }
+}
+
+@Suite(.serialized) struct HastyClientTests {
+    /// A client that sends its line and hangs up without waiting, as the shell integration
+    /// does. Answering a peer that has already gone must not raise SIGPIPE, which would
+    /// take the whole app down.
+    @Test func clientsThatHangUpAtOnceDoNotKillTheServer() throws {
+        let path = TestSocket.tempPath()
+        let handled = ZshReportingTests.Captured()
+        let server = VmuxSocketServer(socketPath: path) { req in
+            handled.add(req)
+            return .success(id: req.id)
+        }
+        try server.start()
+        defer { server.stop(); TestSocket.cleanUp(path) }
+
+        let line = Array(#"{"id":"x","command":"ping","params":{}}"#.utf8) + [UInt8(ascii: "\n")]
+        let total = 400
+        for _ in 0..<total {
+            let fd = socket(AF_UNIX, SOCK_STREAM, 0)
+            var addr = sockaddr_un()
+            addr.sun_family = sa_family_t(AF_UNIX)
+            withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+                ptr.withMemoryRebound(to: CChar.self, capacity: 104) { dest in
+                    _ = path.withCString { strlcpy(dest, $0, 104) }
+                }
+            }
+            // A burst this tight can briefly fill the listen queue; a refused connect is retried.
+            var rc: Int32 = -1
+            for _ in 0..<200 {
+                rc = withUnsafePointer(to: &addr) {
+                    $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) }
+                }
+                if rc == 0 || errno != ECONNREFUSED { break }
+                usleep(2_000)
+            }
+            #expect(rc == 0, "connect failed with errno \(errno)")
+            _ = line.withUnsafeBytes { write(fd, $0.baseAddress, $0.count) }
+            close(fd)
+        }
+        let deadline = Date().addingTimeInterval(5)
+        while handled.all.count < total, Date() < deadline { usleep(20_000) }
+        #expect(handled.all.count == total)
     }
 }
