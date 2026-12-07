@@ -271,12 +271,18 @@ struct PaneGroupView: View {
         Button(action: action) {
             Image(systemName: icon)
                 .font(.system(size: 12, weight: .regular))
-                .foregroundStyle(VmuxTheme.iconSecondary)
+                .foregroundStyle(store.hoveredControlID == "\(paneGroup.id)-\(icon)" ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
                 .frame(width: 22, height: 22)
+                .background(RoundedRectangle(cornerRadius: 5).fill(store.hoveredControlID == "\(paneGroup.id)-\(icon)" ? VmuxTheme.rowHoverBg : .clear))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .help(help)
+        .accessibilityLabel(help)
+        .onHover { inside in
+            let id = "\(paneGroup.id)-\(icon)"
+            if inside { store.hoveredControlID = id } else if store.hoveredControlID == id { store.hoveredControlID = nil }
+        }
     }
 }
 

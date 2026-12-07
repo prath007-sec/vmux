@@ -48,7 +48,7 @@ struct WindowRootView: View {
             .onAppear {
                 store.openWindowAction = { id in openWindow(id: "main", value: id) }
                 store.openMissingWindows()
-                store.observeDockBadge()
+                store.startDockBadge()
             }
     }
 }

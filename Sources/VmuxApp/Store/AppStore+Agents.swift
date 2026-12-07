@@ -68,13 +68,21 @@ extension AppStore {
         return entry
     }
 
+    /// Starts keeping the Dock badge up to date. Safe to call from every window.
+    func startDockBadge() {
+        guard !dockBadgeStarted else { return }
+        dockBadgeStarted = true
+        observeDockBadge()
+    }
+
     /// Keeps the Dock icon's badge at the number of panes waiting on the user.
-    func observeDockBadge() {
+    private func observeDockBadge() {
         let count = withObservationTracking {
             surfaces.values.filter { $0.agentState == .needsInput || $0.needsAttention }.count
         } onChange: { [weak self] in
             Task { @MainActor in self?.observeDockBadge() }
         }
+        dockBadgeCount = count
         NSApp?.dockTile.badgeLabel = count > 0 ? String(count) : nil
     }
 
@@ -155,7 +163,12 @@ extension AppStore {
                 for surfaceID in paneGroups[paneID]?.surfaceIDs ?? [] {
                     guard let surf = surfaces[surfaceID], let term = terminalControllers[surfaceID] else { continue }
                     let place = "\(workspaceDisplayTitle(ws)) · \(surf.displayTitle)"
-                    for hit in PaneSearch.hits(in: term.readScreenText(maxLines: 500), query: query, limit: 8) {
+                    // Printed lines plus what is drawn now: a full-screen program such as an
+                    // agent redraws in place, so its text is only reliably in the second.
+                    let text = term.readScreenText(maxLines: 500) + "\n" + term.visibleText()
+                    var seen: Set<String> = []
+                    for hit in PaneSearch.hits(in: text, query: query, limit: 16) where seen.insert(hit.text).inserted {
+                        guard seen.count <= 8 else { break }
                         out.append(PaneSearchResult(
                             workspaceID: ws.id, paneID: paneID, surfaceID: surfaceID,
                             workspaceNumber: ws.shortNumber, surfaceNumber: surf.shortNumber,
@@ -181,16 +194,12 @@ extension AppStore {
 
     // MARK: - Sending text to an agent
 
-    /// The pane to hand a message to in a workspace: an agent waiting for a prompt if there
-    /// is one, then any agent, then the focused terminal.
+    /// The pane to hand a message to in a workspace; see `AgentOverview.messageTarget`.
     func agentTarget(in workspace: WorkspaceModel) -> UUID? {
-        let ids = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }
+        let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }
             .filter { terminalControllers[$0] != nil }
-        for wanted in [AgentState.idle, .needsInput, .working] {
-            if let id = ids.first(where: { surfaces[$0]?.agentState == wanted }) { return id }
-        }
-        if let focused = paneGroups[workspace.focusedPaneID]?.selectedSurfaceID, ids.contains(focused) { return focused }
-        return ids.first
+            .map { (id: $0, state: surfaces[$0]?.agentState) }
+        return AgentOverview.messageTarget(panes, focused: paneGroups[workspace.focusedPaneID]?.selectedSurfaceID)
     }
 
     /// Types `text` into a terminal and presses Enter. Several lines go in as one paste, and

@@ -1,4 +1,5 @@
 import SwiftUI
+import VmuxProtocol
 
 /// Arrow-key movement through the palette list, kept inside its bounds.
 enum PaletteSelection {
@@ -155,41 +156,13 @@ struct CommandPaletteOverlayView: View {
 struct ShortcutsReferenceSheet: View {
     let store: AppStore
 
-    private let rows: [(String, String)] = [
-        ("Command Palette", "⇧⌘P"),
-        ("Saved Snippets & Commands", "⇧⌘K"),
-        ("New Gemini (agy) Tab", "⇧⌘G"),
-        ("Switch Workspace", "⌘P"),
-        ("Toggle Left Sidebar", "⌘B"),
-        ("Toggle Right Diff / Inspector", "⌥⌘B"),
-        ("Workspace Notes & Todos", "⌥⌘E"),
-        ("Reopen Closed Tab / Workspace", "⇧⌘T"),
-        ("Find in Terminal / Browser", "⌘F"),
-        ("Find Next / Previous", "⌘G / ⌥⌘G"),
-        ("Clear Scrollback", "⌘K"),
-        ("Zoom Font (+ / - / Reset)", "⌘= / ⌘- / ⌘0"),
-        ("Equalize Splits", "⌃⌘="),
-        ("Flash Focused Panel", "⇧⌘H"),
-        ("Notifications Inbox", "⇧⌘I"),
-        ("Jump to Latest Unread", "⇧⌘U"),
-        ("Toggle Read / Unread", "⌥⌘U"),
-        ("New Workspace", "⌘N"),
-        ("Workspace 1–8", "⌘1 – ⌘8"),
-        ("Rename Workspace", "⇧⌘R"),
-        ("Mark Workspace Done", "⌘;"),
-        ("New Terminal Tab", "⌘T"),
-        ("Next / Previous Tab", "⇧⌘] / ⇧⌘["),
-        ("Rename Tab", "⌘R"),
-        ("Close Tab / Pane", "⌘W"),
-        ("Close Workspace", "⇧⌘W"),
-        ("Split Right", "⌘D"),
-        ("Split Down", "⇧⌘D"),
-        ("Focus Pane Directionally", "⌥⌘←/→/↑/↓"),
-        ("Resize Focused Split", "⌃⇧H / J / K / L"),
-        ("Toggle Pane Zoom", "⇧⌘↩"),
-        ("Open Browser in Split", "⇧⌘L"),
-        ("Focus Browser Address Bar", "⌘L"),
-    ]
+    /// Every action with the shortcut it has now, so changes made in Settings show here.
+    private var rows: [(String, String)] {
+        ShortcutCatalog.all.compactMap { entry in
+            ShortcutResolver.resolve(id: entry.id, defaultText: entry.defaultText, overrides: store.shortcutOverrides)
+                .map { (entry.title, $0.glyphs) }
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {

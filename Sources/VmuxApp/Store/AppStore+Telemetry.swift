@@ -189,6 +189,8 @@ extension AppStore {
     func applyAgentEvent(_ event: AgentHookEvent) -> Bool {
         guard let surf = surfaces[event.surfaceID], surf.kind == .terminal else { return false }
         guard isNewestMessage(for: event.surfaceID) else { return true }
+        // "Still waiting at the prompt" changes nothing: the agent is as idle as it was.
+        if event.isIdlePrompt { return true }
         let previous = surf.agentState
         surf.setAgentState(AgentState.after(event.kind))
         if event.kind != .sessionEnd {

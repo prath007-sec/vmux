@@ -48,6 +48,14 @@ public struct ShortcutSpec: Equatable, Hashable, Sendable {
         return ShortcutSpec(key: key, modifiers: modifiers)
     }
 
+    /// How the shortcut is shown to people, e.g. `⇧⌘N`.
+    public var glyphs: String {
+        let marks: [(Modifier, String)] = [(.ctrl, "⌃"), (.opt, "⌥"), (.shift, "⇧"), (.cmd, "⌘")]
+        let names = ["left": "←", "right": "→", "up": "↑", "down": "↓", "return": "↩", "tab": "⇥", "space": "Space",
+                     "escape": "⎋", "delete": "⌫", "home": "↖", "end": "↘", "pageup": "⇞", "pagedown": "⇟"]
+        return marks.filter { modifiers.contains($0.0) }.map(\.1).joined() + (names[key] ?? key.uppercased())
+    }
+
     /// The canonical text form, e.g. `cmd+shift+n`.
     public var text: String {
         let order: [Modifier] = [.ctrl, .opt, .shift, .cmd]
