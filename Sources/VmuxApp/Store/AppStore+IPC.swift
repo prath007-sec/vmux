@@ -654,6 +654,9 @@ extension AppStore {
                 return .failure(id: request.id, error: "Failed to split pane")
             }
             let newPaneID = findPaneID(forSurfaceID: surf.id, in: ws.id) ?? ws.focusedPaneID
+            if let lead = request.params["spawned_by"].flatMap(UUID.init(uuidString:)), lead != surf.id, surfaces[lead] != nil {
+                surf.subagentOf = lead
+            }
             return .success(id: request.id, data: .object([
                 "workspace_id": .string(ws.id.uuidString),
                 "pane_id": .string(newPaneID.uuidString),

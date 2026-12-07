@@ -112,6 +112,12 @@ struct SettingsSheetView: View {
                                 .toggleStyle(.switch)
                                 .help("Lets you roll the files back from Checkpoints… in the command palette. Kept inside the repository, out of your branches and stashes.")
 
+                            Toggle("Close Subagent Panes When Their Work Is Done", isOn: $store.closeFinishedSubagents)
+                                .font(.system(size: 12))
+                                .foregroundStyle(VmuxTheme.textPrimary)
+                                .toggleStyle(.switch)
+                                .help("A few seconds after the agent that opened them finishes its turn, provided none of them is still working or waiting on you.")
+
                             HStack {
                                 Text("Run on Each Notification")
                                     .font(.system(size: 12))

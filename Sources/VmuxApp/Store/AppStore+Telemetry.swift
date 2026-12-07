@@ -240,6 +240,11 @@ extension AppStore {
             }
         }
 
+        // The lead has finished its turn: its subagents' panes have done their job.
+        if closeFinishedSubagents, event.kind == .stop, surf.subagentOf == nil {
+            closeFinishedSubagentPanes(ofLead: surf.id, after: subagentLingerSeconds)
+        }
+
         let title: String?
         switch event.kind {
         case .notification: title = "Agent needs input"

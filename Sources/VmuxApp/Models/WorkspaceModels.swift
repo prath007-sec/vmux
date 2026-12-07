@@ -69,6 +69,8 @@ final class SurfaceModel: Identifiable {
     var lastExitCode: Int? = nil
     /// What the agent running in this pane is doing; nil when no agent has reported in.
     var agentState: AgentState? = nil
+    /// Set on a pane an agent opened for a teammate: the pane of the agent that opened it.
+    var subagentOf: UUID? = nil
     /// Which agent is running in the pane, when one is recognised.
     var agentBrand: AgentBrand? = nil
     /// The agent's latest words to the user (its closing message, or what it is asking).

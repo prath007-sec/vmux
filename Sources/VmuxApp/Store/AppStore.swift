@@ -121,6 +121,9 @@ final class AppStore {
     var themePreset: VmuxThemePreset = .charcoal
     var socketAccessMode: String = "sameUser"
     var autoCheckpoints: Bool = true
+    var closeFinishedSubagents: Bool = true
+    /// How long a finished subagent's pane stays up so its last words can be read.
+    @ObservationIgnored var subagentLingerSeconds: Double = 8
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
@@ -1601,6 +1604,7 @@ final class AppStore {
             fontSizeOffset = min(max(CGFloat(offset), -4), 14)
         }
         autoCheckpoints = cfg.autoCheckpoints ?? true
+        closeFinishedSubagents = cfg.closeFinishedSubagents ?? true
         socketAccessMode = cfg.socketAccess ?? VmuxSocketServer.AccessMode.sameUser.rawValue
         if let cmd = cfg.agentCommand, !cmd.isEmpty {
             agentCommand = cmd
@@ -1675,6 +1679,7 @@ final class AppStore {
             "defaultSSHTransport": defaultSSHTransport,
             "fontSizeOffset": fontSizeOffset == 0 ? nil : Double(fontSizeOffset),
             "autoCheckpoints": autoCheckpoints ? nil : false,
+            "closeFinishedSubagents": closeFinishedSubagents ? nil : false,
             "shortcuts": shortcutOverrides.isEmpty ? nil : shortcutOverrides
         ]
     }

@@ -279,6 +279,31 @@ extension AppStore {
         return line
     }
 
+    // MARK: - Subagent panes
+
+    /// Closes the panes `lead` opened for its subagents, if all of them are finished both now
+    /// and after `delay`. The wait leaves time to read what they said, and lets a lead that
+    /// stopped only for a moment (more work on the way) keep its team.
+    func closeFinishedSubagentPanes(ofLead lead: UUID, after delay: Double) {
+        func finished() -> [UUID] {
+            let subs = surfaces.values.filter { $0.subagentOf == lead }.map { (id: $0.id, state: $0.agentState) }
+            return AgentOverview.finishedSubagents(lead: surfaces[lead]?.agentState, subagents: subs)
+        }
+        guard !finished().isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            guard let self, self.closeFinishedSubagents else { return }
+            let ids = finished()
+            for id in ids {
+                guard let wsID = self.findWorkspaceID(forSurfaceID: id),
+                      let paneID = self.findPaneID(forSurfaceID: id, in: wsID) else { continue }
+                self.closeSurface(id, in: paneID, workspaceID: wsID)
+            }
+            if !ids.isEmpty {
+                self.recordEvent("agent.subagents_closed", detail: "\(ids.count) finished subagent pane\(ids.count == 1 ? "" : "s") closed")
+            }
+        }
+    }
+
     // MARK: - Checkpoints
 
     /// Saves the files of the repository at `path`, off the main thread.

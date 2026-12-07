@@ -193,4 +193,14 @@ import VmuxProtocol
         #expect(AgentBrand.identify(processList: "-zsh\nnode /x/claude\nps -o args=") == .claude)
         #expect(AgentBrand.identify(processList: "-zsh\npython3 -m http.server") == nil)
     }
+
+    @Test func subagentPanesCloseOnlyWhenEveryoneIsFinished() {
+        let a = UUID(), b = UUID()
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .idle), (b, nil)]) == [a, b])
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .idle), (b, .working)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .needsInput)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .working, subagents: [(a, .idle)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .needsInput, subagents: [(a, .idle)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: []).isEmpty)
+    }
 }

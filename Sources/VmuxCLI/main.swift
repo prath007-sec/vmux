@@ -850,6 +850,9 @@ struct VmuxCLI {
 
         case "split-window", "splitw":
             params["direction"] = parsed.bools.contains("-v") ? "down" : "right"
+            // An agent opening a pane for a teammate: say which pane the agent itself is in,
+            // so the app can tidy the teammate's pane away when the work is done.
+            if let lead = ProcessInfo.processInfo.environment[VmuxDefaults.surfaceEnvVar] { params["spawned_by"] = lead }
             if parsed.bools.contains("-d") {
                 params["select"] = "false"
             }
