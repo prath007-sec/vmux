@@ -1,0 +1,94 @@
+import AppKit
+import Foundation
+import VmuxProtocol
+
+/// One agent in the overview: a pane where an agent reports its state, or one vmux spawned.
+struct AgentEntry: Identifiable, Equatable {
+    let id: UUID            // the surface
+    let workspaceID: UUID
+    let paneID: UUID
+    let state: AgentState?
+    let since: Date
+    let title: String
+    let workspaceName: String
+    let workspaceNumber: Int
+    let windowNumber: Int?
+    let detail: String
+}
+
+extension AppStore {
+    /// Every agent in every workspace and window, the ones waiting on the user first.
+    var agentEntries: [AgentEntry] {
+        var entries: [UUID: AgentEntry] = [:]
+        let spawned = Dictionary(agentRuns.map { ($0.surfaceID, $0) }, uniquingKeysWith: { first, _ in first })
+        for surf in surfaces.values where surf.kind == .terminal {
+            let run = spawned[surf.id]
+            // A spawned pane whose program has exited is no longer an agent.
+            guard surf.agentState != nil || (run != nil && surf.isProcessRunning) else { continue }
+            guard let wsID = findWorkspaceID(forSurfaceID: surf.id),
+                  let ws = workspaces.first(where: { $0.id == wsID }),
+                  let paneID = findPaneID(forSurfaceID: surf.id, in: wsID) else { continue }
+            let window = windowLayout.window(of: wsID)
+            entries[surf.id] = AgentEntry(
+                id: surf.id, workspaceID: wsID, paneID: paneID,
+                state: surf.agentState,
+                since: surf.agentStateSince ?? run?.startedAt ?? Date(),
+                title: run?.role ?? surf.displayTitle,
+                workspaceName: workspaceDisplayTitle(ws), workspaceNumber: ws.shortNumber,
+                windowNumber: windowLayout.windowIDs.count > 1 ? windowLayout.number(of: window) : nil,
+                detail: surf.attentionReason ?? surf.lastOutputLine
+            )
+        }
+        let order = AgentOverview.sorted(entries.values.map { AgentOverview.Item(id: $0.id, state: $0.state, since: $0.since) })
+        return order.compactMap { entries[$0.id] }
+    }
+
+    var agentsNeedingInputCount: Int {
+        surfaces.values.filter { $0.agentState == .needsInput }.count
+    }
+
+    /// Shows an agent's pane, bringing its window forward when it lives in another one.
+    func jumpToAgent(_ entry: AgentEntry) {
+        let window = windowLayout.window(of: entry.workspaceID)
+        if window != activeWindowID { focusWindow(window) }
+        selectSurface(entry.id, in: entry.paneID, workspaceID: entry.workspaceID)
+    }
+
+    /// Goes to the next agent waiting for the user; repeated use walks through all of them.
+    @discardableResult
+    func jumpToNextAgentNeedingInput() -> AgentEntry? {
+        let entries = agentEntries
+        let items = entries.map { AgentOverview.Item(id: $0.id, state: $0.state, since: $0.since) }
+        guard let next = AgentOverview.nextNeedingInput(items, after: focusedSurface?.id),
+              let entry = entries.first(where: { $0.id == next }) else {
+            NSSound.beep()
+            return nil
+        }
+        jumpToAgent(entry)
+        return entry
+    }
+
+    /// Keeps the Dock icon's badge at the number of panes waiting on the user.
+    func observeDockBadge() {
+        let count = withObservationTracking {
+            surfaces.values.filter { $0.agentState == .needsInput || $0.needsAttention }.count
+        } onChange: { [weak self] in
+            Task { @MainActor in self?.observeDockBadge() }
+        }
+        NSApp?.dockTile.badgeLabel = count > 0 ? String(count) : nil
+    }
+
+    func agentEntryJSON(_ entry: AgentEntry) -> JSONValue {
+        .object([
+            "surface": .string("surface:\(surfaces[entry.id]?.shortNumber ?? 0)"),
+            "surface_id": .string(entry.id.uuidString),
+            "workspace": .string("workspace:\(entry.workspaceNumber)"),
+            "workspace_name": .string(entry.workspaceName),
+            "window": entry.windowNumber.map { .string("window:\($0)") } ?? .null,
+            "title": .string(entry.title),
+            "state": entry.state.map { .string($0.rawValue) } ?? .null,
+            "seconds_in_state": .int(Int(Date().timeIntervalSince(entry.since))),
+            "detail": .string(entry.detail)
+        ])
+    }
+}

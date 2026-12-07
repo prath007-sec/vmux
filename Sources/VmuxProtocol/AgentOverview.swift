@@ -1,0 +1,68 @@
+import Foundation
+
+/// Ordering for the list of agents across every workspace: the ones waiting on the user come
+/// first, longest wait at the top.
+public enum AgentOverview {
+    public struct Item: Equatable, Sendable {
+        public let id: UUID
+        public let state: AgentState?
+        /// When the agent entered `state`.
+        public let since: Date
+
+        public init(id: UUID, state: AgentState?, since: Date) {
+            self.id = id
+            self.state = state
+            self.since = since
+        }
+    }
+
+    static func rank(_ state: AgentState?) -> Int {
+        switch state {
+        case .needsInput: return 0
+        case .working: return 1
+        case .idle: return 2
+        case nil: return 3
+        }
+    }
+
+    /// Needs input, then working, then idle, then agents that report no state. Among those
+    /// needing input the longest wait is first; elsewhere the most recent change is first.
+    public static func sorted(_ items: [Item]) -> [Item] {
+        items.sorted { a, b in
+            let (ra, rb) = (rank(a.state), rank(b.state))
+            if ra != rb { return ra < rb }
+            if a.since != b.since { return ra == 0 ? a.since < b.since : a.since > b.since }
+            return a.id.uuidString < b.id.uuidString
+        }
+    }
+
+    /// The agent to jump to next: the one after `current` among those needing input, wrapping
+    /// round, or the longest-waiting one when `current` is not among them.
+    public static func nextNeedingInput(_ items: [Item], after current: UUID?) -> UUID? {
+        let waiting = sorted(items).filter { $0.state == .needsInput }.map(\.id)
+        guard !waiting.isEmpty else { return nil }
+        if let current, let index = waiting.firstIndex(of: current) {
+            return waiting[(index + 1) % waiting.count]
+        }
+        return waiting[0]
+    }
+
+    public static func label(_ state: AgentState?) -> String {
+        switch state {
+        case .needsInput: return "Needs input"
+        case .working: return "Working"
+        case .idle: return "Idle"
+        case nil: return "Running"
+        }
+    }
+
+    /// "now", "45s", "12m", "3h", "2d": how long an agent has been in its state.
+    public static func age(since: Date, now: Date = Date()) -> String {
+        let seconds = max(0, Int(now.timeIntervalSince(since)))
+        if seconds < 5 { return "now" }
+        if seconds < 60 { return "\(seconds)s" }
+        if seconds < 3600 { return "\(seconds / 60)m" }
+        if seconds < 86400 { return "\(seconds / 3600)h" }
+        return "\(seconds / 86400)d"
+    }
+}

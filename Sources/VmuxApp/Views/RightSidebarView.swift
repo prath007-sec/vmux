@@ -1,4 +1,5 @@
 import SwiftUI
+import VmuxProtocol
 
 struct RightSidebarView: View {
     @Bindable var store: AppStore
@@ -396,46 +397,40 @@ struct RightSidebarView: View {
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 8) {
-                    Text("AGENTS (\(store.agentRuns.count))")
-                        .font(.system(size: 10, weight: .semibold))
-                        .foregroundStyle(VmuxTheme.textMuted)
-
-                    if store.agentRuns.isEmpty {
-                        Text("No spawned agent panes yet. Use ⇧⌘G, this bar, or `vmux spawn-agent` from any terminal.")
-                            .font(.system(size: 11))
+                    let agents = store.agentEntries
+                    let waiting = agents.filter { $0.state == .needsInput }.count
+                    HStack(spacing: 6) {
+                        Text("AGENTS (\(agents.count))")
+                            .font(.system(size: 10, weight: .semibold))
                             .foregroundStyle(VmuxTheme.textMuted)
-                            .padding(.vertical, 4)
+                        Spacer()
+                        if waiting > 0 {
+                            Button("Next waiting (\(waiting))") { store.jumpToNextAgentNeedingInput() }
+                                .font(.system(size: 10.5, weight: .semibold))
+                                .foregroundStyle(VmuxTheme.amber)
+                                .buttonStyle(.plain)
+                                .help("Jump to the next agent waiting for input (⌃⌘U)")
+                        }
+                    }
+
+                    if agents.isEmpty {
+                        VStack(spacing: 6) {
+                            Image(systemName: "person.2.slash")
+                                .font(.system(size: 20))
+                                .foregroundStyle(VmuxTheme.textMuted)
+                            Text("No agents running")
+                                .font(.system(size: 12, weight: .semibold))
+                                .foregroundStyle(VmuxTheme.textSecondary)
+                            Text("Run `claude` in any pane, or spawn one with ⇧⌘G. Agents from every workspace and window show up here.")
+                                .font(.system(size: 11))
+                                .foregroundStyle(VmuxTheme.textMuted)
+                                .multilineTextAlignment(.center)
+                        }
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 14)
                     } else {
-                        ForEach(store.agentRuns) { run in
-                            let surf = store.surfaces[run.surfaceID]
-                            VStack(alignment: .leading, spacing: 4) {
-                                HStack(spacing: 6) {
-                                    Circle()
-                                        .fill(surf?.isProcessRunning == true ? VmuxTheme.green : VmuxTheme.textMuted)
-                                        .frame(width: 6, height: 6)
-                                    Text(run.role)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .foregroundStyle(VmuxTheme.textPrimary)
-                                    Text(run.cli)
-                                        .font(.system(size: 10, design: .monospaced))
-                                        .foregroundStyle(VmuxTheme.textSecondary)
-                                    Spacer()
-                                    Button("Jump") {
-                                        store.selectSurface(run.surfaceID, in: run.paneID, workspaceID: run.workspaceID)
-                                    }
-                                    .font(.system(size: 10.5, weight: .semibold))
-                                    .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
-                                    .buttonStyle(.plain)
-                                }
-                                if let line = surf?.lastOutputLine, !line.isEmpty {
-                                    Text(line)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundStyle(VmuxTheme.textMuted)
-                                        .lineLimit(1)
-                                }
-                            }
-                            .padding(8)
-                            .background(RoundedRectangle(cornerRadius: 6).fill(VmuxTheme.rowHoverBg))
+                        ForEach(agents) { agent in
+                            AgentOverviewRow(agent: agent) { store.jumpToAgent(agent) }
                         }
                     }
 
@@ -544,5 +539,71 @@ private struct DirectoryBranchView: View {
                 DirectoryBranchView(store: store, path: entry.path, depth: depth + 1)
             }
         }
+    }
+}
+
+/// One agent in the overview; the whole row jumps to its pane.
+private struct AgentOverviewRow: View {
+    let agent: AgentEntry
+    let jump: () -> Void
+
+    private var color: Color {
+        switch agent.state {
+        case .needsInput: return VmuxTheme.amber
+        case .working: return VmuxTheme.green
+        case .idle, nil: return VmuxTheme.textMuted
+        }
+    }
+
+    private var place: String {
+        var text = agent.workspaceName
+        if let window = agent.windowNumber { text += " · window \(window)" }
+        return text
+    }
+
+    var body: some View {
+        Button(action: jump) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Circle().fill(color).frame(width: 7, height: 7)
+                    Text(agent.title)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundStyle(VmuxTheme.textPrimary)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text(AgentOverview.label(agent.state))
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(color)
+                    TimelineView(.periodic(from: .now, by: 15)) { context in
+                        Text(AgentOverview.age(since: agent.since, now: context.date))
+                            .font(.system(size: 10, design: .monospaced))
+                            .foregroundStyle(VmuxTheme.textMuted)
+                    }
+                }
+                Text(place)
+                    .font(.system(size: 10.5))
+                    .foregroundStyle(VmuxTheme.textSecondary)
+                    .lineLimit(1)
+                if !agent.detail.isEmpty {
+                    Text(agent.detail)
+                        .font(.system(size: 10.5, design: .monospaced))
+                        .foregroundStyle(VmuxTheme.textMuted)
+                        .lineLimit(1)
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 6)
+                    .fill(VmuxTheme.rowHoverBg)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: 6)
+                    .strokeBorder(agent.state == .needsInput ? VmuxTheme.amber.opacity(0.55) : .clear, lineWidth: 1)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("\(agent.title), \(AgentOverview.label(agent.state)), in \(place)")
     }
 }

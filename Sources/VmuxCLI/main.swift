@@ -249,6 +249,10 @@ struct VmuxCLI {
             command = "capabilities"
         case "shortcuts":
             command = "list_shortcuts"
+        case "agent-status":
+            command = "agent_overview"
+        case "next-agent":
+            command = "next_agent"
         case "windows", "list-windows":
             command = "list_windows"
         case "new-window":
@@ -421,7 +425,8 @@ struct VmuxCLI {
             exit(0)
         }
         let payload = isatty(STDIN_FILENO) == 0 ? FileHandle.standardInput.readDataToEndOfFile() : Data()
-        let params = AgentHookEvent.params(event: event, surfaceID: surface, payload: payload)
+        var params = AgentHookEvent.params(event: event, surfaceID: surface, payload: payload)
+        if let number = AgentHookEvent.paneNumberOverride(env: env) { params["surface_number"] = String(number) }
         _ = try? sendRequest(VmuxRequest(command: AgentHookEvent.command, params: params), socketPath: socket, timeout: 1)
         exit(0)
     }
@@ -565,6 +570,8 @@ struct VmuxCLI {
           vmux browser back | forward | reload | url | eval <javascript>
           vmux spawn-agent <role> [--direction right|down|tab|workspace] [--command <cmd>]
           vmux agents
+          vmux agent-status                 Every agent in every window, waiting ones first
+          vmux next-agent                   Jump to the next agent waiting for input
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events

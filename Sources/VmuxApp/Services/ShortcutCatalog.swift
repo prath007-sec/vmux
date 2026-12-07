@@ -59,6 +59,7 @@ enum ShortcutCatalog {
         ("reset-font-size", "Reset Font Size", "cmd+0"),
         ("show-notifications", "Show Notifications", "shift+cmd+i"),
         ("jump-to-latest-unread", "Jump to Latest Unread", "shift+cmd+u"),
+        ("jump-to-next-agent-needing-input", "Jump to Next Agent Needing Input", "ctrl+cmd+u"),
         ("toggle-read-unread", "Toggle Read / Unread", "opt+cmd+u"),
     ]
 
