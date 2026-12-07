@@ -36,9 +36,9 @@ enum VmuxPaths {
         (profileDirectory ?? applicationSupport).appendingPathComponent("shell-integration/bash/vmux.bashrc")
     }
 
-    /// Stands in for XDG_CONFIG_HOME in fish panes; holds `fish/config.fish`.
-    static var fishIntegrationConfigHome: URL {
-        (profileDirectory ?? applicationSupport).appendingPathComponent("shell-integration/fish-config", isDirectory: true)
+    /// Added to XDG_DATA_DIRS in fish panes; holds `fish/vendor_conf.d/vmux.fish`.
+    static var fishIntegrationDataDirectory: URL {
+        (profileDirectory ?? applicationSupport).appendingPathComponent("shell-integration/fish-data", isDirectory: true)
     }
 
     static var zshIntegrationDirectory: URL {

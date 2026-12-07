@@ -67,7 +67,7 @@ import VmuxProtocol
         .first { FileManager.default.isExecutableFile(atPath: $0) }
 
     /// Runs a real interactive fish with the generated config and the built CLI.
-    @Test(.enabled(if: FishIntegrationTests.fish != nil)) func fishReportsAndStillLoadsTheUsersConfig() async throws {
+    @Test(.enabled(if: FishIntegrationTests.fish != nil)) func fishReportsAndLeavesTheUsersConfigAlone() async throws {
         let root = URL(fileURLWithPath: #filePath)
             .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
         let cli = root.appendingPathComponent(".build/debug/vmux-cli").path
@@ -86,8 +86,11 @@ import VmuxProtocol
         let home = base + "/home"
         try FileManager.default.createDirectory(atPath: home + "/.config/fish", withIntermediateDirectories: true)
         try "set -gx FROM_USER_CONFIG yes\n".write(toFile: home + "/.config/fish/config.fish", atomically: true, encoding: .utf8)
-        try FileManager.default.createDirectory(atPath: base + "/vmux-config/fish", withIntermediateDirectories: true)
-        try ShellIntegrationScripts.fishConfig.write(toFile: base + "/vmux-config/fish/config.fish", atomically: true, encoding: .utf8)
+        // A universal variable, as `set -U` leaves it in the user's fish_variables file.
+        try "# This file contains fish universal variable definitions.\n# VERSION: 3.0\nSETUVAR --export FROM_UNIVERSAL:yes\n"
+            .write(toFile: home + "/.config/fish/fish_variables", atomically: true, encoding: .utf8)
+        try FileManager.default.createDirectory(atPath: base + "/vmux-data/fish/vendor_conf.d", withIntermediateDirectories: true)
+        try ShellIntegrationScripts.fishConfig.write(toFile: base + "/vmux-data/fish/vendor_conf.d/vmux.fish", atomically: true, encoding: .utf8)
         let surface = UUID().uuidString
 
         let proc = Process()
@@ -95,7 +98,7 @@ import VmuxProtocol
         proc.executableURL = URL(fileURLWithPath: "/usr/bin/script")
         proc.arguments = ["-q", "/dev/null", FishIntegrationTests.fish!, "-i"]
         proc.environment = [
-            "HOME": home, "PATH": "/usr/bin:/bin", "XDG_CONFIG_HOME": base + "/vmux-config",
+            "HOME": home, "PATH": "/usr/bin:/bin", "XDG_DATA_DIRS": TerminalPaneController.fishDataDirs(adding: base + "/vmux-data", existing: nil),
             "VMUX_SOCKET_PATH": socket, "VMUX_SURFACE_ID": surface, "VMUX_CLI_PATH": cli, "TERM": "xterm"
         ]
         proc.currentDirectoryURL = URL(fileURLWithPath: home)
@@ -106,14 +109,14 @@ import VmuxProtocol
         try proc.run()
         let reader = Task.detached { String(decoding: output.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self) }
         try await Task.sleep(nanoseconds: 1_000_000_000)
-        input.fileHandleForWriting.write(Data("echo \"user=$FROM_USER_CONFIG xdg=<$XDG_CONFIG_HOME>\"; false\n".utf8))
+        input.fileHandleForWriting.write(Data("echo \"user=$FROM_USER_CONFIG universal=$FROM_UNIVERSAL xdg=<$XDG_CONFIG_HOME>\"; false\n".utf8))
         try await Task.sleep(nanoseconds: 700_000_000)
         input.fileHandleForWriting.write(Data("exit\n".utf8))
         try await Task.sleep(nanoseconds: 500_000_000)
         input.fileHandleForWriting.closeFile()
         proc.waitUntilExit()
         let out = await reader.value
-        #expect(out.contains("user=yes xdg=<>"), "the user's config.fish is loaded and XDG_CONFIG_HOME put back")
+        #expect(out.contains("user=yes universal=yes xdg=<>"), "the user's config and universal variables are untouched")
 
         let deadline = Date().addingTimeInterval(3)
         while captured.all.count < 2, Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }

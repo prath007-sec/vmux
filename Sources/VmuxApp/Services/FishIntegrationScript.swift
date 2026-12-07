@@ -2,8 +2,8 @@
 import Foundation
 
 extension ShellIntegrationScripts {
-    /// `fish/config.fish` for a stand-in XDG_CONFIG_HOME. It reports prompts and command
-    /// starts, then loads the user's own fish configuration from where it really lives.
+    /// `fish/vendor_conf.d/vmux.fish`, found by fish through XDG_DATA_DIRS. It reports
+    /// prompts and command starts; the user's own configuration directory is left alone.
     static let fishConfig = #"""
     # from cmux
     # vmux shell integration for fish. Injected automatically, do not source manually.
@@ -54,42 +54,6 @@ extension ShellIntegrationScripts {
                     printf '\033]99;vmux-cmd;%d;%d;%s\007' $_VMUX_LAST_STATUS $elapsed "$clean"
                 end
             end
-        end
-    end
-
-    set -l _vmux_user_config_home ""
-    if set -q VMUX_FISH_CONFIG_HOME
-        set _vmux_user_config_home "$VMUX_FISH_CONFIG_HOME"
-    else if set -q HOME
-        set _vmux_user_config_home "$HOME/.config"
-    end
-
-    set -l _vmux_user_config "$_vmux_user_config_home/fish/config.fish"
-    if test -n "$_vmux_user_config_home"; and test "$_vmux_user_config_home" != "$XDG_CONFIG_HOME"
-        if set -q VMUX_FISH_HAD_XDG_CONFIG_HOME
-            set -gx XDG_CONFIG_HOME "$_vmux_user_config_home"
-        else
-            set -e XDG_CONFIG_HOME
-        end
-
-        set -l _vmux_user_functions "$_vmux_user_config_home/fish/functions"
-        if test -d "$_vmux_user_functions"; and not contains -- "$_vmux_user_functions" $fish_function_path
-            set -g fish_function_path "$_vmux_user_functions" $fish_function_path
-        end
-
-        set -l _vmux_user_completions "$_vmux_user_config_home/fish/completions"
-        if test -d "$_vmux_user_completions"; and not contains -- "$_vmux_user_completions" $fish_complete_path
-            set -g fish_complete_path "$_vmux_user_completions" $fish_complete_path
-        end
-
-        for _vmux_user_conf in "$_vmux_user_config_home"/fish/conf.d/*.fish
-            if test -r "$_vmux_user_conf"
-                source "$_vmux_user_conf"
-            end
-        end
-
-        if test -r "$_vmux_user_config"
-            source "$_vmux_user_config"
         end
     end
     """#
