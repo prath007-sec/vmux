@@ -1,0 +1,1051 @@
+import AppKit
+import Foundation
+import Observation
+import UniformTypeIdentifiers
+import UserNotifications
+import VmuxProtocol
+
+extension AppStore {
+    // MARK: - IPC Command Router (Full cmux CLI parity)
+
+    func handleIPCRequest(_ request: VmuxRequest) async -> VmuxResponse {
+        if let problem = ExplicitReferenceCheck.firstUnresolved(
+            in: request.params,
+            workspaceExists: { self.resolveWorkspace(from: ["workspace": $0], allowFallbackToSelected: false) != nil },
+            paneExists: { self.explicitPaneExists($0) },
+            surfaceExists: { self.explicitSurfaceExists($0) }
+        ) {
+            return .failure(id: request.id, error: problem)
+        }
+        return await routeIPCRequest(request)
+    }
+
+    private func explicitPaneExists(_ raw: String) -> Bool {
+        if let uuid = UUID(uuidString: raw) {
+            return paneGroups[uuid] != nil
+        }
+        if raw.hasPrefix("pane:"), let num = Int(raw.dropFirst("pane:".count)) {
+            return paneGroups.values.contains(where: { $0.shortNumber == num })
+        }
+        return false
+    }
+
+    private func explicitSurfaceExists(_ raw: String) -> Bool {
+        if let uuid = UUID(uuidString: raw) {
+            return surfaces[uuid] != nil
+        }
+        if raw.hasPrefix("surface:"), let num = Int(raw.dropFirst("surface:".count)) {
+            return surfaces.values.contains(where: { $0.shortNumber == num })
+        }
+        return false
+    }
+
+    private func routeIPCRequest(_ request: VmuxRequest) async -> VmuxResponse {
+        switch request.command {
+        case "ping":
+            return .success(id: request.id, data: .object([
+                "pong": .bool(true),
+                "socket": .string(VmuxDefaults.socketPath)
+            ]))
+
+        case "status", "current_workspace":
+            let ws = selectedWorkspace
+            let primary = ws.flatMap { primarySurface(for: $0) }
+            return .success(id: request.id, data: .object([
+                "workspace_count": .int(workspaces.count),
+                "pane_count": .int(paneGroups.count),
+                "surface_count": .int(surfaces.count),
+                "unread_notifications": .int(totalUnreadCount),
+                "workspace_id": ws.map { .string($0.id.uuidString) } ?? .null,
+                "workspace_ref": ws.map { .string("workspace:\($0.shortNumber)") } ?? .null,
+                "workspace_name": ws.map { .string(workspaceDisplayTitle($0)) } ?? .null,
+                "cwd": .string(primary?.cwd ?? ""),
+                "git_branch": primary?.gitBranch.map { .string($0) } ?? .null,
+                "today_tokens": .int(dailyTokensTotal),
+                "today_input_tokens": .int(tokenSummary.todayInputTokens),
+                "today_cached_tokens": .int(tokenSummary.todayCachedTokens),
+                "today_output_tokens": .int(tokenSummary.todayOutputTokens),
+                "socket": .string(VmuxDefaults.socketPath)
+            ]))
+
+        case "list_workspaces":
+            let list: [JSONValue] = workspaces.enumerated().map { idx, ws in
+                let primary = primarySurface(for: ws)
+                let ports = listeningPorts(for: ws).map { JSONValue.int($0) }
+                let paneArr: [JSONValue] = ws.paneIDs.compactMap { pid in
+                    guard let pg = paneGroups[pid] else { return nil }
+                    let surfArr: [JSONValue] = pg.surfaceIDs.compactMap { sid in
+                        guard let s = surfaces[sid] else { return nil }
+                        let viewInWindow: Bool
+                        let isFirstResponder: Bool
+                        let viewW: Int
+                        let viewH: Int
+                        if s.kind == .terminal, let term = terminalControllers[sid] {
+                            viewInWindow = term.terminalView.window != nil
+                            isFirstResponder = (term.terminalView.window?.firstResponder === term.terminalView)
+                            viewW = Int(term.terminalView.bounds.width)
+                            viewH = Int(term.terminalView.bounds.height)
+                        } else if s.kind == .browser, let browser = browserControllers[sid] {
+                            viewInWindow = browser.webView.window != nil
+                            isFirstResponder = (browser.webView.window?.firstResponder === browser.webView)
+                            viewW = Int(browser.webView.bounds.width)
+                            viewH = Int(browser.webView.bounds.height)
+                        } else {
+                            viewInWindow = false
+                            isFirstResponder = false
+                            viewW = 0
+                            viewH = 0
+                        }
+                        return .object([
+                            "id": .string(s.id.uuidString),
+                            "ref": .string("surface:\(s.shortNumber)"),
+                            "kind": .string(s.kind.rawValue),
+                            "title": .string(s.displayTitle),
+                            "cwd": .string(s.cwd),
+                            "url": .string(s.urlString),
+                            "selected": .bool(pg.selectedSurfaceID == s.id),
+                            "needs_attention": .bool(s.needsAttention),
+                            "in_window": .bool(viewInWindow),
+                            "is_first_responder": .bool(isFirstResponder),
+                            "view_width": .int(viewW),
+                            "view_height": .int(viewH)
+                        ])
+                    }
+                    return .object([
+                        "id": .string(pg.id.uuidString),
+                        "ref": .string("pane:\(pg.shortNumber)"),
+                        "focused": .bool(ws.focusedPaneID == pg.id),
+                        "surfaces": .array(surfArr)
+                    ])
+                }
+                return .object([
+                    "index": .int(idx + 1),
+                    "id": .string(ws.id.uuidString),
+                    "ref": .string("workspace:\(ws.shortNumber)"),
+                    "name": .string(workspaceDisplayTitle(ws)),
+                    "subtitle": .string(workspaceSubtitle(ws)),
+                    "selected": .bool(ws.id == selectedWorkspaceID),
+                    "done": .bool(ws.isMarkedDone),
+                    "cwd": .string(primary?.cwd ?? ""),
+                    "git_branch": primary?.gitBranch.map { .string($0) } ?? .null,
+                    "git_dirty": .bool(primary?.gitDirty ?? false),
+                    "ports": .array(ports),
+                    "unread": .int(unreadCount(for: ws)),
+                    "panes": .array(paneArr)
+                ])
+            }
+            return .success(id: request.id, data: .array(list))
+
+        case "new_workspace":
+            let name = request.params["name"]
+            let cwd = request.params["cwd"] ?? NSHomeDirectory()
+            let cmd = request.params["command"]
+            let ws = createWorkspace(customName: name, cwd: cwd, command: cmd, select: true)
+            let pg = paneGroups[ws.focusedPaneID]
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "workspace_ref": .string("workspace:\(ws.shortNumber)"),
+                "pane_id": .string(ws.focusedPaneID.uuidString),
+                "surface_id": .string(pg?.selectedSurfaceID.uuidString ?? ""),
+                "name": .string(workspaceDisplayTitle(ws))
+            ]))
+
+        case "ssh_workspace":
+            guard let host = request.params["host"], !host.isEmpty else {
+                return .failure(id: request.id, error: "Missing SSH destination (e.g. user@host)")
+            }
+            let remoteCmd = request.params["command"]
+            let transport = request.params["transport"] ?? "ssh"
+            let fwd = request.params["forward"].flatMap(Int.init)
+            let ws = createSSHWorkspace(
+                host: host,
+                transport: transport,
+                forwardPort: fwd,
+                remoteCommand: remoteCmd
+            )
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "workspace_ref": .string("workspace:\(ws.shortNumber)"),
+                "host": .string(host),
+                "transport": .string(ws.sshTransport ?? "ssh"),
+                "forwarded_ports": .array(ws.forwardedPorts.map { .int($0) })
+            ]))
+
+        case "ssh_forward":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            guard let host = ws.sshHost, !host.isEmpty else {
+                return .failure(id: request.id, error: "Workspace is not an SSH workspace")
+            }
+            guard let portStr = request.params["port"], let port = Int(portStr), port > 0 && port <= 65535 else {
+                return .failure(id: request.id, error: "Missing or invalid port")
+            }
+            let started = startSSHPortForward(workspaceID: ws.id, remotePort: port)
+            if !started {
+                return .failure(id: request.id, error: "Failed to start SSH tunnel on port \(port)")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_ref": .string("workspace:\(ws.shortNumber)"),
+                "host": .string(host),
+                "port": .int(port)
+            ]))
+
+        case "local_tmux":
+            let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: false)
+            let result = createLocalTmuxSurface(in: ws?.id, sessionName: request.params["session"])
+            if let err = result.error {
+                return .failure(id: request.id, error: err)
+            }
+            guard let surf = result.surface else {
+                return .failure(id: request.id, error: "Failed to create local-tmux terminal surface")
+            }
+            return .success(id: request.id, data: .object([
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)"),
+                "session": .string(result.session)
+            ]))
+
+        case "select_workspace":
+            if let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: false) {
+                selectWorkspace(ws.id)
+                return .success(id: request.id)
+            }
+            if let idxStr = request.params["index"], let idx = Int(idxStr) {
+                selectWorkspace(at: idx - 1)
+                return .success(id: request.id)
+            }
+            return .failure(id: request.id, error: "Workspace not found")
+
+        case "rename_workspace":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let name = request.params["name"] else {
+                return .failure(id: request.id, error: "Missing workspace or name")
+            }
+            ws.customName = name.isEmpty ? nil : name
+            return .success(id: request.id)
+
+        case "close_workspace":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            closeWorkspace(ws.id)
+            return .success(id: request.id)
+
+        case "new_surface":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let pid = resolvePaneID(from: request.params, in: ws)
+            let kind: SurfaceKind = (request.params["type"] == "browser") ? .browser : .terminal
+            guard let surf = addSurface(
+                in: ws.id,
+                paneID: pid,
+                kind: kind,
+                url: request.params["url"],
+                command: request.params["command"],
+                select: true
+            ) else {
+                return .failure(id: request.id, error: "Failed to create surface")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "pane_id": .string(pid.uuidString),
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)")
+            ]))
+
+        case "close_surface":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let resolvedWSID = findWorkspaceID(forSurfaceID: sid),
+                  let resolvedPaneID = findPaneID(forSurfaceID: sid, in: resolvedWSID) else {
+                return .failure(id: request.id, error: "Surface not found")
+            }
+            closeSurface(sid, in: resolvedPaneID, workspaceID: resolvedWSID)
+            return .success(id: request.id, data: .object([
+                "closed_surface_id": .string(sid.uuidString),
+                "workspace_id": .string(resolvedWSID.uuidString)
+            ]))
+
+        case "split":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let dirStr = request.params["direction"] ?? "right"
+            let dir: SplitDirection = (dirStr == "down" || dirStr == "vertical") ? .vertical : .horizontal
+            let kind: SurfaceKind = (request.params["type"] == "browser") ? .browser : .terminal
+            let targetPaneID = resolvePaneID(from: request.params, in: ws)
+            let shouldSelect = request.params["select"] != "false"
+            guard let surf = splitPane(
+                workspaceID: ws.id,
+                targetPaneID: targetPaneID,
+                direction: dir,
+                kind: kind,
+                url: request.params["url"],
+                command: request.params["command"],
+                cwdOverride: request.params["cwd"],
+                select: shouldSelect
+            ) else {
+                return .failure(id: request.id, error: "Failed to split pane")
+            }
+            let newPaneID = findPaneID(forSurfaceID: surf.id, in: ws.id) ?? ws.focusedPaneID
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(ws.id.uuidString),
+                "pane_id": .string(newPaneID.uuidString),
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)"),
+                "kind": .string(surf.kind.rawValue)
+            ]))
+
+        case "dock_surface":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let srcWSID = findWorkspaceID(forSurfaceID: sid),
+                  let srcPaneID = findPaneID(forSurfaceID: sid, in: srcWSID) else {
+                return .failure(id: request.id, error: "Source surface not found")
+            }
+            let targetWS: WorkspaceModel = {
+                if let tw = request.params["target_workspace"] ?? request.params["target-workspace"] ?? request.params["target_workspace_id"],
+                   let resolved = resolveWorkspace(from: ["workspace": tw], allowFallbackToSelected: false) {
+                    return resolved
+                }
+                return workspaces.first(where: { $0.id == srcWSID }) ?? ws
+            }()
+            var targetPaneParams = request.params
+            if let tp = request.params["target_pane"] ?? request.params["target-pane"] ?? request.params["target_pane_id"] {
+                targetPaneParams["pane"] = tp
+            }
+            let targetPaneID = resolvePaneID(from: targetPaneParams, in: targetWS)
+            let zoneStr = (request.params["zone"] ?? "right").lowercased()
+            guard let zone = PaneDropZone(rawValue: zoneStr) else {
+                return .failure(id: request.id, error: "Invalid zone '\(zoneStr)'; expected left|right|top|bottom|center")
+            }
+            guard let dockedPaneID = dockSurface(
+                surfaceID: sid,
+                sourcePaneID: srcPaneID,
+                sourceWorkspaceID: srcWSID,
+                targetPaneID: targetPaneID,
+                targetWorkspaceID: targetWS.id,
+                zone: zone
+            ) else {
+                return .failure(id: request.id, error: "Unable to dock surface into target zone")
+            }
+            let dockedPaneRef = paneGroups[dockedPaneID].map { "pane:\($0.shortNumber)" } ?? ""
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(targetWS.id.uuidString),
+                "pane_id": .string(dockedPaneID.uuidString),
+                "pane_ref": .string(dockedPaneRef),
+                "surface_id": .string(sid.uuidString),
+                "zone": .string(zone.rawValue),
+                "pane_count": .int(targetWS.paneIDs.count)
+            ]))
+
+        case "simulate_drag":
+            let phase = (request.params["phase"] ?? "move").lowercased()
+            if phase == "cancel" {
+                cancelTabDrag()
+                return .success(id: request.id, data: .object(["active": .bool(false)]))
+            }
+            if phase == "commit" {
+                commitTabDrop()
+                return .success(id: request.id, data: .object([
+                    "active": .bool(activeTabDrag != nil),
+                    "pane_count": .int(selectedWorkspace?.paneIDs.count ?? 0)
+                ]))
+            }
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let surf = surfaces[sid],
+                  let srcWSID = findWorkspaceID(forSurfaceID: sid),
+                  let srcPaneID = findPaneID(forSurfaceID: sid, in: srcWSID) else {
+                return .failure(id: request.id, error: "Surface not found")
+            }
+            let x = Double(request.params["x"] ?? "500") ?? 500
+            let y = Double(request.params["y"] ?? "500") ?? 500
+            updateTabDrag(
+                surface: surf,
+                sourcePaneID: srcPaneID,
+                sourceWorkspaceID: srcWSID,
+                pointInWindow: CGPoint(x: x, y: y)
+            )
+            return .success(id: request.id, data: .object([
+                "active": .bool(activeTabDrag != nil),
+                "target_pane_id": activeTabDrag?.targetPaneID.map { .string($0.uuidString) } ?? .null,
+                "target_zone": activeTabDrag?.targetZone.map { .string($0.rawValue) } ?? .null
+            ]))
+
+        case "send":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let text = request.params["text"] else {
+                return .failure(id: request.id, error: "Missing text or workspace")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let term = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target surface is not a terminal")
+            }
+            let appendNewline = request.params["newline"] != "false"
+            term.sendText(appendNewline ? text + "\n" : text)
+            return .success(id: request.id, data: .object(["surface_id": .string(sid.uuidString)]))
+
+        case "send_key":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let key = request.params["key"] else {
+                return .failure(id: request.id, error: "Missing key")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let term = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target surface is not a terminal")
+            }
+            term.sendKey(key)
+            return .success(id: request.id, data: .object(["surface_id": .string(sid.uuidString)]))
+
+        case "read_screen":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let term = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target surface is not a terminal")
+            }
+            let lines = Int(request.params["lines"] ?? "120") ?? 120
+            let text = term.readScreenText(maxLines: lines)
+            return .success(id: request.id, data: .object([
+                "surface_id": .string(sid.uuidString),
+                "text": .string(text)
+            ]))
+
+        case "notify":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let pid = resolvePaneID(from: request.params, in: ws)
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let title = request.params["title"] ?? workspaceDisplayTitle(ws)
+            let body = request.params["body"] ?? "Needs your attention"
+            triggerNotification(
+                workspaceID: ws.id,
+                paneID: pid,
+                surfaceID: sid,
+                title: title,
+                body: body,
+                source: "cli"
+            )
+            return .success(id: request.id)
+
+        case "clear_notifications":
+            clearAllNotifications()
+            return .success(id: request.id)
+
+        case "reopen_closed":
+            let ok = reopenLastClosedItem()
+            return ok
+                ? .success(id: request.id, data: .object([
+                    "workspace_count": .int(workspaces.count),
+                    "pane_count": .int(selectedWorkspace?.paneIDs.count ?? 0)
+                ]))
+                : .failure(id: request.id, error: "Closed history stack is empty")
+
+        case "git_diff":
+            let ws = resolveWorkspace(from: request.params)
+            let cwd = request.params["cwd"] ?? ws.flatMap { primarySurface(for: $0)?.cwd } ?? NSHomeDirectory()
+            let files = await GitDiffService.shared.changedFiles(in: cwd)
+            let arr: [JSONValue] = files.map { f in
+                .object([
+                    "status": .string(f.status),
+                    "path": .string(f.path),
+                    "added": .int(f.added),
+                    "deleted": .int(f.deleted)
+                ])
+            }
+            var firstDiff = ""
+            if let targetPath = request.params["path"] {
+                let st = files.first(where: { $0.path == targetPath })?.status ?? "M"
+                firstDiff = await GitDiffService.shared.unifiedDiff(for: targetPath, status: st, in: cwd)
+            } else if let first = files.first {
+                firstDiff = await GitDiffService.shared.unifiedDiff(for: first.path, status: first.status, in: cwd)
+            }
+            return .success(id: request.id, data: .object([
+                "cwd": .string(cwd),
+                "changed_count": .int(files.count),
+                "files": .array(arr),
+                "diff": .string(firstDiff)
+            ]))
+
+        case "restore_session":
+            if let exportPath = request.params["export"] {
+                do {
+                    try exportSession(to: exportPath)
+                    return .success(id: request.id, data: .object(["exported": .string(exportPath)]))
+                } catch {
+                    return .failure(id: request.id, error: error.localizedDescription)
+                }
+            }
+            if let fromPath = request.params["from"] {
+                do {
+                    let count = try importSession(from: fromPath)
+                    return .success(id: request.id, data: .object(["imported_workspaces": .int(count)]))
+                } catch {
+                    return .failure(id: request.id, error: error.localizedDescription)
+                }
+            }
+            return .failure(id: request.id, error: "Pass --export <path> or --from <path>")
+
+        case "report_tokens":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            guard let surf = surfaces[sid] else {
+                return .failure(id: request.id, error: "Surface not found")
+            }
+            if let tokensStr = request.params["tokens"], let tokens = Int(tokensStr), tokens >= 0 {
+                if tokens > surf.detectedTokens {
+                    manualReportedTokens += (tokens - surf.detectedTokens)
+                } else if surf.detectedTokens == 0 {
+                    manualReportedTokens += tokens
+                }
+                dailyTokensTotal = tokenSummary.todayTotalTokens + manualReportedTokens
+                surf.detectedTokens = tokens
+            }
+            if let ctxStr = request.params["context"], let ctx = Double(ctxStr), ctx >= 0 && ctx <= 100 {
+                surf.contextPercent = ctx
+            }
+            if let model = request.params["model"], !model.isEmpty {
+                surf.detectedModel = model
+            }
+            savePersistedState()
+            return .success(id: request.id, data: .object([
+                "surface_id": .string(sid.uuidString),
+                "detected_tokens": .int(surf.detectedTokens),
+                "context_percent": surf.contextPercent.map { .double($0) } ?? .null,
+                "model": surf.detectedModel.map { .string($0) } ?? .null,
+                "daily_tokens_total": .int(dailyTokensTotal)
+            ]))
+
+        case "screenshot":
+            guard let window = NSApp.windows.first(where: { $0.isVisible }),
+                  let targetView = window.contentView?.superview ?? window.contentView else {
+                return .failure(id: request.id, error: "No visible window")
+            }
+            targetView.layoutSubtreeIfNeeded()
+            let bounds = targetView.bounds
+            guard let rep = targetView.bitmapImageRepForCachingDisplay(in: bounds) else {
+                return .failure(id: request.id, error: "Failed to allocate bitmap")
+            }
+            targetView.cacheDisplay(in: bounds, to: rep)
+            guard let png = rep.representation(using: .png, properties: [:]) else {
+                return .failure(id: request.id, error: "Failed to encode PNG")
+            }
+            let outPath = request.params["path"] ?? "/tmp/vmux-window.png"
+            do {
+                try png.write(to: URL(fileURLWithPath: outPath))
+                return .success(id: request.id, data: .object(["path": .string(outPath)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_open":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let url = request.params["url"], !url.isEmpty else {
+                return .failure(id: request.id, error: "Missing url")
+            }
+            if let existingID = findFirstBrowserSurface(in: ws),
+               let browser = browserControllers[existingID] {
+                browser.navigate(to: url)
+                return .success(id: request.id, data: .object(["surface_id": .string(existingID.uuidString), "url": .string(url)]))
+            }
+            guard let newSurf = splitPane(
+                workspaceID: ws.id,
+                targetPaneID: ws.focusedPaneID,
+                direction: .horizontal,
+                kind: .browser,
+                url: url
+            ) else {
+                return .failure(id: request.id, error: "Failed to open browser surface")
+            }
+            return .success(id: request.id, data: .object(["surface_id": .string(newSurf.id.uuidString), "url": .string(url)]))
+
+        case "browser_reload":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            browser.reload()
+            return .success(id: request.id)
+
+        case "browser_url":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            return .success(id: request.id, data: .object(["url": .string(browser.currentURL)]))
+
+        case "browser_eval":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let js = request.params["js"],
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface or missing js")
+            }
+            do {
+                let result = try await browser.evaluateJavaScript(js)
+                return .success(id: request.id, data: .object(["result": .string(result)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_snapshot":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            do {
+                let tree = try await browser.domSnapshot()
+                return .success(id: request.id, data: .object([
+                    "url": .string(browser.currentURL),
+                    "title": .string(browser.pageTitle),
+                    "snapshot": .string(tree)
+                ]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_click":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let target = request.params["target"], !target.isEmpty,
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface or missing target")
+            }
+            do {
+                let res = try await browser.clickElement(target)
+                return .success(id: request.id, data: .object(["status": .string(res)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_fill":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let target = request.params["target"], !target.isEmpty,
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface or missing target")
+            }
+            let value = request.params["value"] ?? ""
+            do {
+                let res = try await browser.fillElement(target, value: value)
+                return .success(id: request.id, data: .object(["status": .string(res)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_console":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            if request.params["clear"] == "true" {
+                browser.clearTelemetry()
+                return .success(id: request.id, data: .object(["cleared": .bool(true)]))
+            }
+            let entries: [JSONValue] = browser.consoleLogs.map { item in
+                .object(["level": .string(item.level), "message": .string(item.message)])
+            }
+            return .success(id: request.id, data: .object(["logs": .array(entries)]))
+
+        case "browser_network":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            if request.params["clear"] == "true" {
+                browser.clearTelemetry()
+                return .success(id: request.id, data: .object(["cleared": .bool(true)]))
+            }
+            let entries: [JSONValue] = browser.networkLogs.map { item in
+                .object([
+                    "method": .string(item.method),
+                    "url": .string(item.url),
+                    "status": .int(item.status),
+                    "duration_ms": .int(item.durationMs)
+                ])
+            }
+            return .success(id: request.id, data: .object(["requests": .array(entries)]))
+
+        case "browser_screenshot":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            let outPath = request.params["path"] ?? "/tmp/vmux-browser.png"
+            do {
+                try await browser.capturePNG(to: outPath)
+                return .success(id: request.id, data: .object(["path": .string(outPath)]))
+            } catch {
+                return .failure(id: request.id, error: error.localizedDescription)
+            }
+
+        case "browser_back":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            browser.goBack()
+            return .success(id: request.id)
+
+        case "browser_forward":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let bID = resolveBrowserSurfaceID(from: request.params, in: ws),
+                  let browser = browserControllers[bID] else {
+                return .failure(id: request.id, error: "No browser surface found")
+            }
+            browser.goForward()
+            return .success(id: request.id)
+
+        case "spawn_agent":
+            let role = request.params["role"] ?? "subagent-\(agentRuns.count + 1)"
+            let cmd = request.params["command"]
+            let cwd = request.params["cwd"]
+            let placement = request.params["direction"] ?? request.params["placement"] ?? "right"
+            let ws = resolveWorkspace(from: request.params)
+            guard let surf = spawnSubagentPane(
+                role: role,
+                command: cmd,
+                cwd: cwd,
+                placement: placement,
+                workspaceID: ws?.id
+            ),
+            let wsID = findWorkspaceID(forSurfaceID: surf.id),
+            let pid = findPaneID(forSurfaceID: surf.id, in: wsID) else {
+                return .failure(id: request.id, error: "Failed to spawn subagent pane")
+            }
+            return .success(id: request.id, data: .object([
+                "role": .string(role),
+                "workspace_id": .string(wsID.uuidString),
+                "pane_id": .string(pid.uuidString),
+                "surface_id": .string(surf.id.uuidString),
+                "surface_ref": .string("surface:\(surf.shortNumber)")
+            ]))
+
+        case "list_agents":
+            let items: [JSONValue] = agentRuns.map { run in
+                let surf = surfaces[run.surfaceID]
+                let term = terminalControllers[run.surfaceID]
+                return .object([
+                    "id": .string(run.id.uuidString),
+                    "role": .string(run.role),
+                    "cli": .string(run.cli),
+                    "workspace_id": .string(run.workspaceID.uuidString),
+                    "pane_id": .string(run.paneID.uuidString),
+                    "surface_id": .string(run.surfaceID.uuidString),
+                    "surface_ref": surf.map { .string("surface:\($0.shortNumber)") } ?? .null,
+                    "running": .bool(surf?.isProcessRunning ?? false),
+                    "in_window": .bool(term?.terminalView.window != nil),
+                    "last_output": .string(surf?.lastOutputLine ?? ""),
+                    "cwd": .string(surf?.cwd ?? "")
+                ])
+            }
+            return .success(id: request.id, data: .object(["agents": .array(items)]))
+
+        case "agent_msg":
+            let action = (request.params["action"] ?? "inbox").lowercased()
+            if action == "send" {
+                let from = request.params["from"] ?? "coordinator"
+                let to = request.params["to"] ?? "all"
+                let body = request.params["body"] ?? ""
+                guard !body.isEmpty else {
+                    return .failure(id: request.id, error: "Missing message body")
+                }
+                let msg = AgentBusMessage(id: UUID(), from: from, to: to, body: body, timestamp: Date(), isRead: false)
+                agentMessages.insert(msg, at: 0)
+                if agentMessages.count > 200 { agentMessages.removeLast(agentMessages.count - 200) }
+                recordEvent("agent.msg", detail: "\(from) → \(to): \(body)")
+
+                if let targetRun = agentRuns.first(where: { $0.role.caseInsensitiveCompare(to) == .orderedSame }),
+                   let term = terminalControllers[targetRun.surfaceID] {
+                    if request.params["deliver"] == "true" {
+                        term.sendText(body + "\n")
+                    }
+                    triggerNotification(
+                        workspaceID: targetRun.workspaceID,
+                        paneID: targetRun.paneID,
+                        surfaceID: targetRun.surfaceID,
+                        title: "Message from \(from)",
+                        body: body,
+                        source: "bus"
+                    )
+                }
+                return .success(id: request.id, data: .object([
+                    "id": .string(msg.id.uuidString),
+                    "to": .string(to),
+                    "delivered": .bool(true)
+                ]))
+            } else {
+                let targetFilter = request.params["to"]
+                let filtered = agentMessages.filter { m in
+                    guard let targetFilter, !targetFilter.isEmpty else { return true }
+                    return m.to.caseInsensitiveCompare(targetFilter) == .orderedSame || m.to == "all"
+                }
+                let arr: [JSONValue] = filtered.prefix(50).map { m in
+                    .object([
+                        "id": .string(m.id.uuidString),
+                        "from": .string(m.from),
+                        "to": .string(m.to),
+                        "body": .string(m.body)
+                    ])
+                }
+                return .success(id: request.id, data: .object(["messages": .array(arr)]))
+            }
+
+        case "list_events":
+            let limit = Int(request.params["limit"] ?? "40") ?? 40
+            let arr: [JSONValue] = eventLog.prefix(limit).map { ev in
+                .object([
+                    "kind": .string(ev.kind),
+                    "detail": .string(ev.detail),
+                    "workspace_id": ev.workspaceID.map { .string($0.uuidString) } ?? .null
+                ])
+            }
+            return .success(id: request.id, data: .object(["events": .array(arr)]))
+
+        case "fork_workspace":
+            let ws = resolveWorkspace(from: request.params)
+            let useWorktree = request.params["worktree"] == "true"
+            let name = request.params["name"]
+            guard let forked = forkWorkspace(ws?.id, newName: name, useGitWorktree: useWorktree) else {
+                return .failure(id: request.id, error: "Failed to fork workspace")
+            }
+            return .success(id: request.id, data: .object([
+                "workspace_id": .string(forked.id.uuidString),
+                "workspace_ref": .string("workspace:\(forked.shortNumber)"),
+                "name": .string(workspaceDisplayTitle(forked)),
+                "cwd": .string(primarySurface(for: forked)?.cwd ?? "")
+            ]))
+
+        case "hooks_setup":
+            let path = installHooksAndSkill()
+            return .success(id: request.id, data: .object([
+                "skill_path": .string(path),
+                "default_agent": .string(agentCommand)
+            ]))
+
+        case "tmux_info":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let ownerWS = findWorkspaceID(forSurfaceID: sid).flatMap { wid in workspaces.first(where: { $0.id == wid }) } ?? ws
+            let shortNum = surfaces[sid]?.shortNumber ?? 1
+            return .success(id: request.id, data: .object([
+                "pane_id": .string("%\(shortNum)"),
+                "window_id": .string("@\(ownerWS.shortNumber)"),
+                "window_name": .string(workspaceDisplayTitle(ownerWS)),
+                "session_name": .string("vmux")
+            ]))
+
+        case "tmux_list_panes":
+            let strict = request.params["strict"] == "true"
+            guard let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: !strict) else {
+                return .failure(id: request.id, error: "Window not found")
+            }
+            let paneNums: [JSONValue] = ws.paneIDs.compactMap { pid in
+                guard let pg = paneGroups[pid], let surf = surfaces[pg.selectedSurfaceID] else { return nil }
+                return .string("%\(surf.shortNumber)")
+            }
+            return .success(id: request.id, data: .object([
+                "window_id": .string("@\(ws.shortNumber)"),
+                "window_name": .string(workspaceDisplayTitle(ws)),
+                "session_name": .string("vmux"),
+                "panes": .array(paneNums)
+            ]))
+
+        case "tmux_has_session":
+            let target = (request.params["session"] ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            if target.isEmpty || target == "vmux" || target == "current" {
+                return .success(id: request.id, data: .object(["exists": .bool(true)]))
+            }
+            if resolveWorkspace(from: ["workspace": target], allowFallbackToSelected: false) != nil {
+                return .success(id: request.id, data: .object(["exists": .bool(true)]))
+            }
+            return .failure(id: request.id, error: "Session not found: \(target)")
+
+        case "tmux_respawn_pane":
+            guard let ws = resolveWorkspace(from: request.params),
+                  let cmd = request.params["command"], !cmd.isEmpty else {
+                return .failure(id: request.id, error: "Missing surface or command")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let ownerWSID = findWorkspaceID(forSurfaceID: sid) ?? ws.id
+            let ownerPaneID = findPaneID(forSurfaceID: sid, in: ownerWSID) ?? ws.focusedPaneID
+            var extraEnv: [String: String] = [:]
+            if let envJSON = request.params["env_json"],
+               let data = envJSON.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([String: String].self, from: data) {
+                extraEnv = decoded
+            }
+            guard let controller = terminalControllers[sid] else {
+                return .failure(id: request.id, error: "Target terminal controller not found")
+            }
+            controller.respawn(cwd: request.params["cwd"], command: cmd, extraEnv: extraEnv)
+            surfaces[sid]?.isProcessRunning = true
+            surfaces[sid]?.lastAgentProvider = "claude"
+            let roleTitle = surfaces[sid]?.customTitle ?? "teammate"
+            if let idx = agentRuns.firstIndex(where: { $0.surfaceID == sid }) {
+                agentRuns[idx].status = "running"
+            } else {
+                agentRuns.insert(AgentRunItem(
+                    id: UUID(),
+                    role: roleTitle,
+                    cli: "claude",
+                    workspaceID: ownerWSID,
+                    paneID: ownerPaneID,
+                    surfaceID: sid,
+                    status: "running",
+                    startedAt: Date()
+                ), at: 0)
+            }
+            recordEvent("agent.spawn", detail: "\(roleTitle) (claude-teams)", workspaceID: ownerWSID)
+            savePersistedState()
+            return .success(id: request.id, data: .object([
+                "surface_ref": .string("surface:\(surfaces[sid]?.shortNumber ?? 1)")
+            ]))
+
+        case "tmux_select_pane":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            if let title = request.params["title"], !title.isEmpty {
+                surfaces[sid]?.customTitle = title
+                if let idx = agentRuns.firstIndex(where: { $0.surfaceID == sid }) {
+                    agentRuns[idx].role = title
+                }
+            }
+            if request.params["focus"] == "true",
+               let ownerWSID = findWorkspaceID(forSurfaceID: sid),
+               let ownerPaneID = findPaneID(forSurfaceID: sid, in: ownerWSID) {
+                selectSurface(sid, in: ownerPaneID, workspaceID: ownerWSID)
+            }
+            return .success(id: request.id)
+
+        case "tmux_equalize":
+            if let ws = resolveWorkspace(from: request.params) {
+                ws.root = ws.root.equalizingRatios()
+                savePersistedState()
+            } else {
+                equalizeFocusedSplits()
+            }
+            return .success(id: request.id)
+
+        default:
+            return .failure(id: request.id, error: "Unknown command: \(request.command)")
+        }
+    }
+
+    // MARK: - Reference Resolvers (UUID, short ref `workspace:1` / `pane:2` / `surface:3`, or name)
+
+    private func resolveWorkspace(from params: [String: String], allowFallbackToSelected: Bool = true) -> WorkspaceModel? {
+        let candidate = params["workspace"] ?? params["workspace_id"]
+        if let raw = candidate, !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw) {
+                return workspaces.first(where: { $0.id == uuid })
+            }
+            if raw.hasPrefix("workspace:"), let num = Int(raw.dropFirst("workspace:".count)) {
+                return workspaces.first(where: { $0.shortNumber == num })
+            }
+            if let idx = Int(raw), idx >= 1 && idx <= workspaces.count {
+                return workspaces[idx - 1]
+            }
+            if let byName = workspaces.first(where: { workspaceDisplayTitle($0).caseInsensitiveCompare(raw) == .orderedSame }) {
+                return byName
+            }
+        }
+        if let surfRaw = params["surface"] ?? params["surface_id"], !surfRaw.isEmpty {
+            var matchedSurfID: UUID?
+            if let uuid = UUID(uuidString: surfRaw) {
+                matchedSurfID = uuid
+            } else if surfRaw.hasPrefix("surface:"), let num = Int(surfRaw.dropFirst("surface:".count)) {
+                matchedSurfID = surfaces.values.first(where: { $0.shortNumber == num })?.id
+            }
+            if let sid = matchedSurfID,
+               let wsID = findWorkspaceID(forSurfaceID: sid),
+               let ws = workspaces.first(where: { $0.id == wsID }) {
+                return ws
+            }
+        }
+        return allowFallbackToSelected ? selectedWorkspace : nil
+    }
+
+    private func resolvePaneID(from params: [String: String], in workspace: WorkspaceModel) -> UUID {
+        let raw = params["pane"] ?? params["pane_id"]
+        if let raw, !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw), workspace.root.contains(paneID: uuid) {
+                return uuid
+            }
+            if raw.hasPrefix("pane:"), let num = Int(raw.dropFirst("pane:".count)),
+               let match = workspace.paneIDs.first(where: { paneGroups[$0]?.shortNumber == num }) {
+                return match
+            }
+        }
+        if let surfRaw = params["surface"] ?? params["surface_id"], !surfRaw.isEmpty {
+            var matchedSurfID: UUID?
+            if let uuid = UUID(uuidString: surfRaw) {
+                matchedSurfID = uuid
+            } else if surfRaw.hasPrefix("surface:"), let num = Int(surfRaw.dropFirst("surface:".count)) {
+                matchedSurfID = surfaces.values.first(where: { $0.shortNumber == num })?.id
+            }
+            if let sid = matchedSurfID,
+               let pid = findPaneID(forSurfaceID: sid, in: workspace.id) {
+                return pid
+            }
+        }
+        return workspace.focusedPaneID
+    }
+
+    private func resolveSurfaceID(from params: [String: String], in workspace: WorkspaceModel) -> UUID {
+        let raw = params["surface"] ?? params["surface_id"]
+        if let raw, !raw.isEmpty {
+            if let uuid = UUID(uuidString: raw), surfaces[uuid] != nil {
+                return uuid
+            }
+            if raw.hasPrefix("surface:"), let num = Int(raw.dropFirst("surface:".count)),
+               let match = surfaces.values.first(where: { $0.shortNumber == num }) {
+                return match.id
+            }
+        }
+        let pid = resolvePaneID(from: params, in: workspace)
+        return paneGroups[pid]?.selectedSurfaceID ?? surfaces.keys.first!
+    }
+
+    private func findFirstBrowserSurface(in workspace: WorkspaceModel) -> UUID? {
+        for pid in workspace.paneIDs {
+            if let pg = paneGroups[pid],
+               let sid = pg.surfaceIDs.first(where: { surfaces[$0]?.kind == .browser }) {
+                return sid
+            }
+        }
+        return nil
+    }
+
+    private func resolveBrowserSurfaceID(from params: [String: String], in workspace: WorkspaceModel) -> UUID? {
+        let candidate = resolveSurfaceID(from: params, in: workspace)
+        if surfaces[candidate]?.kind == .browser {
+            return candidate
+        }
+        return findFirstBrowserSurface(in: workspace)
+    }
+}
