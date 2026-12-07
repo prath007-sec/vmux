@@ -23,6 +23,9 @@ struct VmuxCLI {
         if subcommand == "hook" {
             runHook(Array(args.dropFirst()))
         }
+        if subcommand == "shell-report" {
+            runShellReport(Array(args.dropFirst()))
+        }
 
         if subcommand == "-h" || subcommand == "--help" || subcommand == "help" {
             printUsage()
@@ -379,6 +382,24 @@ struct VmuxCLI {
 
     /// Relays one agent hook to the app. It must never disturb the agent: it prints nothing
     /// (some hooks feed their output to the model), gives up quickly, and always exits 0.
+    /// `vmux shell-report <prompt|command> [exit-status]`: what shells that cannot open a
+    /// socket themselves (bash) run at each prompt and command start. Silent, always exits 0.
+    private static func runShellReport(_ args: [String]) -> Never {
+        let env = ProcessInfo.processInfo.environment
+        guard let event = args.first,
+              let surface = env[VmuxDefaults.surfaceEnvVar], !surface.isEmpty,
+              let socket = env[VmuxDefaults.socketEnvVar], !socket.isEmpty else {
+            exit(0)
+        }
+        var params = ["surface_id": surface, "event": event, "cwd": FileManager.default.currentDirectoryPath]
+        if args.count > 1 { params["exit"] = args[1] }
+        for fd in [STDIN_FILENO, STDOUT_FILENO, STDERR_FILENO] {
+            if let name = ttyname(fd) { params["tty"] = String(cString: name); break }
+        }
+        _ = try? sendRequest(VmuxRequest(command: ShellReport.command, params: params), socketPath: socket, timeout: 1)
+        exit(0)
+    }
+
     private static func runHook(_ args: [String]) -> Never {
         let env = ProcessInfo.processInfo.environment
         guard let event = args.first,

@@ -32,6 +32,10 @@ enum VmuxPaths {
         (profileDirectory ?? applicationSupport).appendingPathComponent("scrollback", isDirectory: true)
     }
 
+    static var bashIntegrationFile: URL {
+        (profileDirectory ?? applicationSupport).appendingPathComponent("shell-integration/bash/vmux.bashrc")
+    }
+
     static var zshIntegrationDirectory: URL {
         (profileDirectory ?? applicationSupport).appendingPathComponent("shell-integration/zsh", isDirectory: true)
     }

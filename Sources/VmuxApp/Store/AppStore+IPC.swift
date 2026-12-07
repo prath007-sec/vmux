@@ -1186,7 +1186,9 @@ extension AppStore {
             }
         }
         let pid = resolvePaneID(from: params, in: workspace)
-        return paneGroups[pid]?.selectedSurfaceID ?? surfaces.keys.first!
+        // With nothing to fall back on, an ID that matches no surface makes the caller
+        // answer "not found" rather than crash.
+        return paneGroups[pid]?.selectedSurfaceID ?? surfaces.keys.first ?? UUID()
     }
 
     private func findFirstBrowserSurface(in workspace: WorkspaceModel) -> UUID? {

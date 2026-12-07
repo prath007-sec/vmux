@@ -313,14 +313,21 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
         hasStarted = true
 
         let shell = ProcessInfo.processInfo.environment["SHELL"] ?? "/bin/zsh"
-        let shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
+        var shellName = "-" + URL(fileURLWithPath: shell).lastPathComponent
+        var shellArgs = ["-l"]
+        // bash ignores an rcfile when it is a login shell, so it is started plain and the
+        // rcfile does the login steps itself.
+        if shellName == "-bash", let rc = Self.ensureBashIntegrationFile() {
+            shellName = "bash"
+            shellArgs = ["--rcfile", rc.path, "-i"]
+        }
         let envArray = buildEnvironment(includeTmuxShim: false)
         let safeCWD = FileManager.default.fileExists(atPath: cwd) ? cwd : NSHomeDirectory()
         self.currentCWD = safeCWD
 
         process.startProcess(
             executable: shell,
-            args: ["-l"],
+            args: shellArgs,
             environment: envArray,
             execName: shellName,
             currentDirectory: safeCWD
@@ -535,6 +542,17 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
             [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
             """)
         ]
+    }
+
+    static func ensureBashIntegrationFile() -> URL? {
+        let file = VmuxPaths.bashIntegrationFile
+        do {
+            try FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try ShellIntegrationScripts.bashRC.write(to: file, atomically: true, encoding: .utf8)
+            return file
+        } catch {
+            return nil
+        }
     }
 
     private static func ensureZshIntegrationDirectory() -> URL? {
