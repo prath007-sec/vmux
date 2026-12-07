@@ -2500,12 +2500,16 @@ final class AppStore {
 
     /// Sidebar: what the workspace's agent last said, or an unread notification.
     func workspaceMessage(_ workspace: WorkspaceModel) -> String? {
+        // The lead's own latest words come first: a subagent's, or an older notification,
+        // would go stale as soon as the lead says something newer.
+        let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0] }
+        let speaking = panes.filter { $0.agentState != nil && !($0.agentMessage ?? "").isEmpty }
+        if let asking = speaking.first(where: { $0.agentState == .needsInput }) { return asking.agentMessage }
+        if let lead = speaking.first(where: { $0.subagentOf == nil }) ?? speaking.first { return lead.agentMessage }
         if let unread = notifications.first(where: { $0.workspaceID == workspace.id && !$0.isRead }) {
             return unread.body.isEmpty ? unread.title : unread.body
         }
-        let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0] }
-        let speaking = panes.filter { $0.agentState != nil && !($0.agentMessage ?? "").isEmpty }
-        return (speaking.first { $0.agentState == .needsInput } ?? speaking.first)?.agentMessage
+        return nil
     }
 
     /// Sidebar: progress and status entries set through the CLI, on one line.
@@ -2894,6 +2898,8 @@ final class AppStore {
     // MARK: - Personal Features: Port Toast
 
     func showPortToast(workspaceID: UUID, port: Int) {
+        // Not for the private ports agents open to talk to their helpers.
+        guard !WorkspacePorts.worthShowing([port]).isEmpty else { return }
         portToastDismissTask?.cancel()
         let toast = PortToast(workspaceID: workspaceID, port: port)
         activePortToast = toast
