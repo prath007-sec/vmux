@@ -9,6 +9,11 @@ import VmuxProtocol
 /// - Only processes running as the same user are served.
 /// - A socket another live instance is listening on is never taken over.
 final class VmuxSocketServer {
+    /// Order in which the current request's connection was accepted (1, 2, 3, ...); 0 outside
+    /// a request. Requests are handled concurrently, so a handler that must not apply an
+    /// older message over a newer one compares these.
+    @TaskLocal static var connectionSequence: UInt64 = 0
+
     enum StartError: Error, LocalizedError {
         case pathTooLong
         case socketInUse(String)
@@ -31,6 +36,8 @@ final class VmuxSocketServer {
     private var acceptSource: DispatchSourceRead?
     /// Inode of the socket file this instance created; guards against unlinking someone else's.
     private var boundInode: ino_t?
+    /// Only touched on `acceptQueue`.
+    private var acceptedCount: UInt64 = 0
     private let acceptQueue = DispatchQueue(label: "dev.vmux.socket-server.accept", qos: .userInitiated)
     private let clientQueue = DispatchQueue(label: "dev.vmux.socket-server.clients", qos: .userInitiated, attributes: .concurrent)
 
@@ -220,13 +227,15 @@ final class VmuxSocketServer {
             setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
             setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
 
+            acceptedCount += 1
+            let sequence = acceptedCount
             clientQueue.async { [weak self] in
-                self?.serve(fd: clientFD)
+                self?.serve(fd: clientFD, sequence: sequence)
             }
         }
     }
 
-    private func serve(fd: Int32) {
+    private func serve(fd: Int32, sequence: UInt64) {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 16 * 1024)
         var newlineIndex: Data.Index?
@@ -268,7 +277,7 @@ final class VmuxSocketServer {
             let response: VmuxResponse
             do {
                 let req = try JSONDecoder().decode(VmuxRequest.self, from: lineData)
-                response = await handler(req)
+                response = await Self.$connectionSequence.withValue(sequence) { await handler(req) }
             } catch {
                 response = .failure(id: "unknown", error: "Invalid JSON request: \(error.localizedDescription)")
             }

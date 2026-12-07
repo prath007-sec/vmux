@@ -10,11 +10,18 @@ struct VmuxCLI {
             runTmuxCompatShim(Array(CommandLine.arguments.dropFirst()))
             return
         }
+        if invokedName == "claude" {
+            runAgentWrapper(name: invokedName, args: Array(CommandLine.arguments.dropFirst()))
+        }
 
         let args = Array(CommandLine.arguments.dropFirst())
         guard let subcommand = args.first else {
             printUsage()
             exit(0)
+        }
+
+        if subcommand == "hook" {
+            runHook(Array(args.dropFirst()))
         }
 
         if subcommand == "-h" || subcommand == "--help" || subcommand == "help" {
@@ -276,7 +283,45 @@ struct VmuxCLI {
         return (flags, positionals)
     }
 
-    private static func sendRequest(_ request: VmuxRequest, socketPath: String) throws -> VmuxResponse {
+    /// Relays one agent hook to the app. It must never disturb the agent: it prints nothing
+    /// (some hooks feed their output to the model), gives up quickly, and always exits 0.
+    private static func runHook(_ args: [String]) -> Never {
+        let env = ProcessInfo.processInfo.environment
+        guard let event = args.first,
+              let surface = env[VmuxDefaults.surfaceEnvVar], !surface.isEmpty,
+              let socket = env[VmuxDefaults.socketEnvVar], !socket.isEmpty else {
+            exit(0)
+        }
+        let payload = isatty(STDIN_FILENO) == 0 ? FileHandle.standardInput.readDataToEndOfFile() : Data()
+        let params = AgentHookEvent.params(event: event, surfaceID: surface, payload: payload)
+        _ = try? sendRequest(VmuxRequest(command: AgentHookEvent.command, params: params), socketPath: socket, timeout: 1)
+        exit(0)
+    }
+
+    /// Runs as `claude` from the agent-shims directory: starts the real program, adding the
+    /// hooks that report to this pane. Anything it cannot handle is passed through untouched.
+    private static func runAgentWrapper(name: String, args: [String]) -> Never {
+        let env = ProcessInfo.processInfo.environment
+        let selfPath = Bundle.main.executablePath ?? CommandLine.arguments[0]
+        guard let real = AgentWrapper.realExecutable(named: name, path: env["PATH"] ?? "", excluding: selfPath) else {
+            fputs("vmux: \(name) not found on PATH\n", stderr)
+            exit(127)
+        }
+        var cliPath = env["VMUX_CLI_PATH"]
+        if cliPath == nil || !FileManager.default.isExecutableFile(atPath: cliPath!) {
+            let sibling = ((selfPath as NSString).resolvingSymlinksInPath as NSString)
+                .deletingLastPathComponent + "/../bin/vmux"
+            cliPath = FileManager.default.isExecutableFile(atPath: sibling) ? (sibling as NSString).standardizingPath : nil
+        }
+        let finalArgs = [real] + AgentWrapper.arguments(args: args, env: env, cliPath: cliPath)
+        var cArgs: [UnsafeMutablePointer<CChar>?] = finalArgs.map { strdup($0) }
+        cArgs.append(nil)
+        execv(real, &cArgs)
+        fputs("vmux: could not start \(real): \(String(cString: strerror(errno)))\n", stderr)
+        exit(126)
+    }
+
+    private static func sendRequest(_ request: VmuxRequest, socketPath: String, timeout: TimeInterval? = nil) throws -> VmuxResponse {
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
@@ -285,6 +330,12 @@ struct VmuxCLI {
 
         var noSigPipe: Int32 = 1
         setsockopt(fd, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+        if let timeout {
+            let whole = Int(timeout)
+            var tv = timeval(tv_sec: whole, tv_usec: Int32((timeout - TimeInterval(whole)) * 1_000_000))
+            setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, socklen_t(MemoryLayout<timeval>.size))
+        }
 
         var addr = sockaddr_un()
         addr.sun_family = sa_family_t(AF_UNIX)

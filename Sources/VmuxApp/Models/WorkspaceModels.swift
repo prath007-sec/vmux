@@ -1,4 +1,5 @@
 import Foundation
+import VmuxProtocol
 import Observation
 
 enum SurfaceKind: String, Codable, Sendable {
@@ -62,6 +63,15 @@ final class SurfaceModel: Identifiable {
     var isCommandRunning: Bool = false
     var ttyName: String? = nil
     var lastExitCode: Int? = nil
+    /// What the agent running in this pane is doing; nil when no agent has reported in.
+    var agentState: AgentState? = nil
+    /// Forgets everything the shell and agent pushed; used when the pane's process is replaced
+    /// or exits, because nothing will report for it again.
+    func resetReportedState() {
+        shellReportsActive = false
+        isCommandRunning = false
+        agentState = nil
+    }
 
     init(
         id: UUID = UUID(),

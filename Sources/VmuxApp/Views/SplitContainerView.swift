@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import VmuxProtocol
 import SwiftTerm
 import WebKit
 
@@ -316,6 +317,12 @@ private struct SurfaceTabChip: View {
                     .foregroundStyle(VmuxTheme.textPrimary)
                     .frame(minWidth: 40, maxWidth: 140)
                 } else {
+                    if let agent = surface.agentState {
+                        Circle()
+                            .fill(agent == .needsInput ? Color.orange : (agent == .working ? Color.green : VmuxTheme.textSecondary.opacity(0.6)))
+                            .frame(width: 6, height: 6)
+                            .help(agent == .needsInput ? "Agent needs input" : (agent == .working ? "Agent working" : "Agent idle"))
+                    }
                     Text(surface.displayTitle)
                         .font(.system(size: 12, weight: .regular))
                         .foregroundStyle(isSelected ? VmuxTheme.textPrimary : VmuxTheme.textSecondary)

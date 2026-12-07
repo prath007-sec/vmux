@@ -164,6 +164,8 @@ final class AppStore {
 
     @ObservationIgnored
     var initializedPortBaseline: Set<UUID> = []
+    /// Connection order of the last shell or agent message applied to each surface.
+    var lastAppliedSequence: [UUID: UInt64] = [:]
 
     @ObservationIgnored
     var lastPersistenceSaveDate: Date = .distantPast
@@ -2231,7 +2233,11 @@ final class AppStore {
             return unread.body.isEmpty ? unread.title : unread.body
         }
         guard let primary = primarySurface(for: workspace) else { return "~" }
-        var parts: [String] = [primary.shortCWD]
+        var parts: [String] = []
+        if let label = agentStatusLabel(for: workspace) {
+            parts.append(label)
+        }
+        parts.append(primary.shortCWD)
         if let branch = primary.gitBranch {
             parts.append(branch + (primary.gitDirty ? "*" : ""))
         }
@@ -2339,6 +2345,7 @@ final class AppStore {
         }
         controller.onProcessExit = { [weak self] _ in
             self?.surfaces[surface.id]?.isProcessRunning = false
+            self?.surfaces[surface.id]?.resetReportedState()
         }
         controller.onFocusRequest = { [weak self] in
             guard let self else { return }
@@ -2381,6 +2388,7 @@ final class AppStore {
         browserControllers.removeValue(forKey: surfaceID)
         surfaces.removeValue(forKey: surfaceID)
         initializedPortBaseline.remove(surfaceID)
+        lastAppliedSequence.removeValue(forKey: surfaceID)
     }
 
     func findWorkspaceID(forSurfaceID surfaceID: UUID) -> UUID? {

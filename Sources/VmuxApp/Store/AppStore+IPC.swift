@@ -51,6 +51,15 @@ extension AppStore {
             }
             return .success(id: request.id)
 
+        case AgentHookEvent.command:
+            guard let event = AgentHookEvent(params: request.params) else {
+                return .failure(id: request.id, error: "Malformed agent event")
+            }
+            guard applyAgentEvent(event) else {
+                return .failure(id: request.id, error: "Unknown surface")
+            }
+            return .success(id: request.id)
+
         case "ping":
             return .success(id: request.id, data: .object([
                 "pong": .bool(true),
@@ -910,6 +919,7 @@ extension AppStore {
                 return .failure(id: request.id, error: "Target terminal controller not found")
             }
             controller.respawn(cwd: request.params["cwd"], command: cmd, extraEnv: extraEnv)
+            surfaces[sid]?.resetReportedState()
             surfaces[sid]?.isProcessRunning = true
             surfaces[sid]?.lastAgentProvider = "claude"
             let roleTitle = surfaces[sid]?.customTitle ?? "teammate"

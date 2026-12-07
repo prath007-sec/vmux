@@ -277,6 +277,10 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         // Lets the shell's agent wrapper find the shim of the app that started it,
         // whether that is the installed copy or a development build.
         envDict["VMUX_AGENT_SHIMS_DIR"] = agentShimsDir
+        if !resBinDir.isEmpty {
+            // Hooks call the CLI by absolute path, so they work whatever PATH the agent has.
+            envDict["VMUX_CLI_PATH"] = resBinDir + "/vmux"
+        }
         var extraPaths = [
             resBinDir,
             macosDir,
