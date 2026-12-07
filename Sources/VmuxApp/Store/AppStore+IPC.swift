@@ -594,7 +594,14 @@ extension AppStore {
                 return .failure(id: request.id, error: "Target surface is not a terminal")
             }
             let appendNewline = request.params["newline"] != "false"
-            term.sendText(appendNewline ? text + "\n" : text)
+            term.sendText(text)
+            if appendNewline {
+                // Enter goes separately, a moment later. Full-screen programs such as Claude
+                // treat text and a newline arriving together as a paste and do not submit it.
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) { [weak self] in
+                    self?.terminalControllers[sid]?.sendText("\r")
+                }
+            }
             return .success(id: request.id, data: .object(["surface_id": .string(sid.uuidString)]))
 
         case "send_key":
@@ -618,7 +625,8 @@ extension AppStore {
                 return .failure(id: request.id, error: "Target surface is not a terminal")
             }
             let lines = Int(request.params["lines"] ?? "120") ?? 120
-            let text = term.readScreenText(maxLines: lines)
+            // --visible reads the screen as drawn, which is what full-screen programs need.
+            let text = request.params["visible"] == "true" ? term.visibleText() : term.readScreenText(maxLines: lines)
             return .success(id: request.id, data: .object([
                 "surface_id": .string(sid.uuidString),
                 "text": .string(text)

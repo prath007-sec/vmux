@@ -34,6 +34,9 @@ protocol TerminalEngine: AnyObject {
     func sendKey(_ key: String)
     func readScreenText(maxLines: Int) -> String
     func latestNonEmptyLine() -> String
+    /// What is on screen right now, row by row. Unlike `readScreenText` this is right for
+    /// full-screen programs, which redraw in place instead of printing lines.
+    func visibleText() -> String
 
     func focus()
     func setFontSize(_ size: CGFloat)

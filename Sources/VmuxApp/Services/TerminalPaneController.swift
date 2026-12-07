@@ -469,6 +469,16 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
         outputBuffer.latestNonEmptyLine()
     }
 
+    func visibleText() -> String {
+        var rows = terminalView.terminalStateSnapshot().visibleRows.map { row -> String in
+            var text = row.text
+            while text.last == " " || text.last == "\0" { text.removeLast() }
+            return text
+        }
+        while let last = rows.last, last.isEmpty { rows.removeLast() }
+        return rows.joined(separator: "\n")
+    }
+
     func terminate() {
         oscObservation = nil
         let activeFD: Int32 = process.running ? process.childfd : -1

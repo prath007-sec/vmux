@@ -29,6 +29,7 @@ final class FakeTerminalEngine: TerminalEngine {
     func sendKey(_ key: String) { sent.append("key:" + key) }
     func readScreenText(maxLines: Int) -> String { lines.suffix(maxLines).joined(separator: "\n") }
     func latestNonEmptyLine() -> String { lines.last { !$0.isEmpty } ?? "" }
+    func visibleText() -> String { lines.joined(separator: "\n") }
     func focus() {}
     func setFontSize(_ size: CGFloat) {}
     func clearScrollback() { lines.removeAll() }

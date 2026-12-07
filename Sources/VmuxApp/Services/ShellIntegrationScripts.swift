@@ -45,6 +45,12 @@ enum ShellIntegrationScripts {
       PROMPT_COMMAND="__vmux_prompt${PROMPT_COMMAND:+; $PROMPT_COMMAND}"
       trap '__vmux_debug' DEBUG
     fi
+
+    # Claude goes through vmux's wrapper, which reports its state and opens its
+    # subagents in panes.
+    if [ -x "${VMUX_AGENT_SHIMS_DIR:-}/claude" ]; then
+      claude() { "$VMUX_AGENT_SHIMS_DIR/claude" "$@"; }
+    fi
     """#
 
     /// zsh functions that tell the app, over its socket, when the shell reaches a prompt or

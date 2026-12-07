@@ -94,8 +94,69 @@ public enum AgentWrapper {
 
     /// The arguments to start the real program with.
     public static func arguments(args: [String], env: [String: String], cliPath: String?) -> [String] {
-        guard let cliPath, !cliPath.isEmpty, shouldInject(args: args, env: env) else { return args }
-        return ["--settings", settingsJSON(cliPath: cliPath)] + args
+        guard shouldInject(args: args, env: env) else { return args }
+        var result = teamArguments(args: args, env: env)
+        if let cliPath, !cliPath.isEmpty {
+            result = ["--settings", settingsJSON(cliPath: cliPath)] + result
+        }
+        return result
+    }
+
+    // MARK: - Subagents in panes
+
+    /// What Claude is told so that "use subagents" opens panes. Claude has two ways to run
+    /// helpers: in-process subagents, which stay inside its own session, and teammates,
+    /// which each get a terminal pane. Left alone it picks the first.
+    public static let teamGuidance = """
+    You are running inside vmux, a terminal multiplexer. Agent teams are enabled, and a \
+    teammate that is spawned with a name opens in its own visible vmux split pane. \
+    Whenever the user asks for subagents, sub-agents, agents, helpers, a team, or for work \
+    to be done in parallel, run them as named teammates rather than in-process subagents: \
+    create a team if one is needed (TeamCreate, when that tool exists), then make one Agent \
+    tool call per teammate, each with a distinct short `name` (and the `team_name` when there \
+    is a team), all in a single message so they start together in their own panes. \
+    Use plain in-process subagents only when the user asks for hidden or background \
+    subagents, or when there is a single quick lookup. Do not ask for confirmation first.
+    """
+
+    /// Environment that makes Claude treat the pane as a tmux pane, so its teammates are
+    /// opened through the `tmux` shim, which turns them into vmux splits.
+    public static func teamEnvironment(env: [String: String], shimDirectory: String) -> [String: String] {
+        guard teamsEnabled(env) else { return [:] }
+        var out: [String: String] = [:]
+        let socket = env[VmuxDefaults.socketEnvVar] ?? VmuxDefaults.socketPath
+        if (env["TMUX"] ?? "").isEmpty { out["TMUX"] = "\(socket),\(getpid()),0" }
+        if (env["TMUX_PANE"] ?? "").isEmpty { out["TMUX_PANE"] = "%\(env[VmuxDefaults.surfaceNumEnvVar] ?? "1")" }
+        if env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] == nil { out["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] = "1" }
+        let path = env["PATH"] ?? "/usr/bin:/bin"
+        if !path.split(separator: ":").contains(Substring(shimDirectory)) {
+            out["PATH"] = shimDirectory + ":" + path
+        }
+        return out
+    }
+
+    static func teamsEnabled(_ env: [String: String]) -> Bool {
+        env[disableTeamsEnvVar] != "1" && env["VMUX_SUBAGENT_PANES"] != "0"
+    }
+
+    /// Set to 1 to keep Claude's subagents in-process (`VMUX_SUBAGENT_PANES=0` also works).
+    public static let disableTeamsEnvVar = "VMUX_DISABLE_AGENT_TEAMS"
+
+    /// Adds teammate mode and the guidance, unless the user chose their own or this run is
+    /// itself a teammate that Claude started.
+    public static func teamArguments(args: [String], env: [String: String]) -> [String] {
+        guard teamsEnabled(env) else { return args }
+        func has(_ names: [String]) -> Bool {
+            args.contains { arg in names.contains { arg == $0 || arg.hasPrefix($0 + "=") } }
+        }
+        // Claude starts each teammate as another `claude` with these; leave those alone.
+        if has(["--agent-id", "--agent-name", "--team-name", "--parent-session-id"]) { return args }
+        var added: [String] = []
+        if !has(["--teammate-mode"]) { added += ["--teammate-mode", "auto"] }
+        if !has(["--system-prompt", "--system-prompt-file", "--append-system-prompt", "--append-system-prompt-file"]) {
+            added += ["--append-system-prompt", teamGuidance]
+        }
+        return added + args
     }
 
     /// Settings that add one hook per event; they are merged with the user's own.

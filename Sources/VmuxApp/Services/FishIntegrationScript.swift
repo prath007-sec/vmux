@@ -54,6 +54,14 @@ extension ShellIntegrationScripts {
             end
         end
     end
+
+    # Claude goes through vmux's wrapper, which reports its state and opens its
+    # subagents in panes.
+    if test -n "$VMUX_AGENT_SHIMS_DIR"; and test -x "$VMUX_AGENT_SHIMS_DIR/claude"
+        function claude
+            "$VMUX_AGENT_SHIMS_DIR/claude" $argv
+        end
+    end
     """#
 }
 
