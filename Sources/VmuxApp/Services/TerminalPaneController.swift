@@ -274,6 +274,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         let agentShimsDir1 = (Bundle.main.resourceURL?.appendingPathComponent("agent-shims").path) ?? ""
         let agentShimsDir = FileManager.default.fileExists(atPath: agentShimsDir1) ? agentShimsDir1 : "/Applications/Vmux.app/Contents/Resources/agent-shims"
         let homeDir = NSHomeDirectory()
+        // Lets the shell's agent wrapper find the shim of the app that started it,
+        // whether that is the installed copy or a development build.
+        envDict["VMUX_AGENT_SHIMS_DIR"] = agentShimsDir
         var extraPaths = [
             resBinDir,
             macosDir,
@@ -451,13 +454,16 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 typeset -g __vmux_cmd_active=0
                 typeset -g __vmux_cmd_start=0
                 typeset -g __vmux_cmd_text=""
+                \(ShellIntegrationScripts.zshReporting)
                 __vmux_preexec() {
                   __vmux_cmd_active=1
                   __vmux_cmd_start=$SECONDS
                   __vmux_cmd_text="$1"
+                  __vmux_report command
                 }
                 __vmux_precmd() {
                   local exit_code=$?
+                  __vmux_report prompt $exit_code
                   if (( __vmux_cmd_active == 1 )); then
                     local elapsed=$(( SECONDS - __vmux_cmd_start ))
                     __vmux_cmd_active=0
@@ -482,7 +488,7 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 __vmux_claude_exec() {
                   local bin="$1"
                   shift
-                  local shim="/Applications/Vmux.app/Contents/Resources/agent-shims"
+                  local shim="${VMUX_AGENT_SHIMS_DIR:-/Applications/Vmux.app/Contents/Resources/agent-shims}"
                   local new_path="$PATH"
                   [[ -d "$shim" ]] && new_path="$shim:$PATH"
                   PATH="$new_path" \

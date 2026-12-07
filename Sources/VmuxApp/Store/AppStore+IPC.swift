@@ -42,6 +42,15 @@ extension AppStore {
 
     private func routeIPCRequest(_ request: VmuxRequest) async -> VmuxResponse {
         switch request.command {
+        case ShellReport.command:
+            guard let report = ShellReport(params: request.params) else {
+                return .failure(id: request.id, error: "Malformed shell report")
+            }
+            guard applyShellReport(report) else {
+                return .failure(id: request.id, error: "Unknown surface")
+            }
+            return .success(id: request.id)
+
         case "ping":
             return .success(id: request.id, data: .object([
                 "pong": .bool(true),

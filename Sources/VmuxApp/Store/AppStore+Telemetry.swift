@@ -39,39 +39,12 @@ extension AppStore {
         let summary = await AgentTokenTracker.shared.collectTodaySummary(after: tokenResetCutoff)
         tokenSummary = summary
 
-        let snapshots: [(UUID, pid_t?, String)] = surfaces.values.compactMap { surf in
-            guard surf.kind == .terminal else { return nil }
-            let pid = terminalControllers[surf.id]?.shellPID
-            return (surf.id, pid, surf.cwd)
-        }
+        let terminalIDs: [UUID] = surfaces.values.filter { $0.kind == .terminal }.map(\.id)
+        let processTable = await SystemMonitor.shared.processTable()
 
-        for (surfID, pid, fallbackCWD) in snapshots {
-            let telemetry = await SystemMonitor.shared.inspect(shellPID: pid, fallbackCWD: fallbackCWD, isAppActive: isAppActive)
+        for surfID in terminalIDs {
+            await refreshPaneTelemetry(surfID, processTable: processTable, isAppActive: isAppActive)
             guard let surf = surfaces[surfID] else { continue }
-            surf.childPID = pid
-            if let cwd = telemetry.cwd {
-                surf.cwd = cwd
-            }
-            surf.gitBranch = telemetry.gitBranch
-            surf.gitDirty = telemetry.gitDirty
-            if let pr = telemetry.prInfo {
-                surf.prInfo = pr
-            } else if telemetry.gitBranch == nil {
-                surf.prInfo = nil
-            }
-
-            if !initializedPortBaseline.contains(surfID) {
-                initializedPortBaseline.insert(surfID)
-                surf.listeningPorts = telemetry.listeningPorts
-            } else {
-                let oldPorts = Set(surf.listeningPorts)
-                let newPorts = Set(telemetry.listeningPorts).subtracting(oldPorts).sorted()
-                surf.listeningPorts = telemetry.listeningPorts
-                if let firstNewPort = newPorts.first,
-                   let wsID = findWorkspaceID(forSurfaceID: surfID) ?? selectedWorkspaceID {
-                    showPortToast(workspaceID: wsID, port: firstNewPort)
-                }
-            }
 
             let normCWD = URL(fileURLWithPath: surf.cwd).standardizedFileURL.path
             if let wsSnap = summary.byWorkspacePath[normCWD] {
@@ -113,5 +86,78 @@ extension AppStore {
         if Date().timeIntervalSince(lastPersistenceSaveDate) >= 4.0 {
             savePersistedState()
         }
+    }
+
+    /// Refreshes one pane's directory, branch, change state, PR badge and listening ports.
+    func refreshPaneTelemetry(
+        _ surfID: UUID,
+        processTable: PortScanner.ProcessTable? = nil,
+        isAppActive: Bool = true
+    ) async {
+        guard let before = surfaces[surfID], before.kind == .terminal else { return }
+        let pid = terminalControllers[surfID]?.shellPID
+        // Trust the shell's own report only while it is at its prompt. During a command the
+        // live directory of the deepest child is the better answer.
+        let reportedCWD = (before.shellReportsActive && !before.isCommandRunning) ? before.cwd : nil
+        let telemetry = await SystemMonitor.shared.inspect(
+            shellPID: pid,
+            fallbackCWD: before.cwd,
+            isAppActive: isAppActive,
+            reportedCWD: reportedCWD,
+            processTable: processTable
+        )
+        guard let surf = surfaces[surfID] else { return }
+        surf.childPID = pid
+        if let cwd = telemetry.cwd {
+            surf.cwd = cwd
+        }
+        surf.gitBranch = telemetry.gitBranch
+        surf.gitDirty = telemetry.gitDirty
+        if let pr = telemetry.prInfo {
+            surf.prInfo = pr
+        } else if telemetry.gitBranch == nil {
+            surf.prInfo = nil
+        }
+
+        if !initializedPortBaseline.contains(surfID) {
+            initializedPortBaseline.insert(surfID)
+            surf.listeningPorts = telemetry.listeningPorts
+        } else {
+            let oldPorts = Set(surf.listeningPorts)
+            let newPorts = Set(telemetry.listeningPorts).subtracting(oldPorts).sorted()
+            surf.listeningPorts = telemetry.listeningPorts
+            if let firstNewPort = newPorts.first,
+               let wsID = findWorkspaceID(forSurfaceID: surfID) ?? selectedWorkspaceID {
+                showPortToast(workspaceID: wsID, port: firstNewPort)
+            }
+        }
+    }
+
+    /// Applies what a pane's shell just told us, then refreshes that one pane straight away
+    /// instead of waiting for the next timer tick.
+    func applyShellReport(_ report: ShellReport) -> Bool {
+        guard let surf = surfaces[report.surfaceID], surf.kind == .terminal else { return false }
+        surf.shellReportsActive = true
+        surf.isCommandRunning = (report.event == .command)
+        if let tty = report.tty {
+            surf.ttyName = tty
+        }
+        if let cwd = report.cwd {
+            surf.cwd = cwd
+        }
+        if report.event == .prompt {
+            surf.lastExitCode = report.exitCode
+        }
+        let surfID = report.surfaceID
+        let finishedCommand = report.event == .prompt
+        let cwd = surf.cwd
+        Task { [weak self] in
+            if finishedCommand {
+                // A command just ended; it may have changed the working tree.
+                await SystemMonitor.shared.invalidateGit(at: cwd)
+            }
+            await self?.refreshPaneTelemetry(surfID)
+        }
+        return true
     }
 }
