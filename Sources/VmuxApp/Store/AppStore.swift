@@ -118,7 +118,7 @@ final class AppStore {
 
     // Wave 2: Settings, Themes, vmux.json Config & Bookmarks
     var showSettingsSheet: Bool = false
-    var themePreset: VmuxThemePreset = .matteDark
+    var themePreset: VmuxThemePreset = .charcoal
     var socketAccessMode: String = "sameUser"
     var autoCheckpoints: Bool = true
     var autoResumeAgents: Bool = false

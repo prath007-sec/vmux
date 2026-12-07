@@ -51,7 +51,7 @@ struct GhosttyUserConfig {
 /// is redrawn when the theme changes, without having to be rebuilt.
 @Observable
 final class ThemeState: @unchecked Sendable {
-    var palette = ThemePalette.make(.matteDark)
+    var palette = ThemePalette.make(.charcoal)
 }
 
 enum VmuxTheme {
