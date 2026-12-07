@@ -65,7 +65,7 @@ struct MainWindowView: View {
                                 .fill(VmuxTheme.green)
                                 .frame(width: 7, height: 7)
 
-                            Text("localhost:\(toast.port) listening")
+                            Text(verbatim: "localhost:\(toast.port) listening")
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundStyle(VmuxTheme.textPrimary)
 

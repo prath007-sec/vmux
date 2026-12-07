@@ -28,6 +28,8 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var fontSizeOffset: Double?
     /// Whether to save a checkpoint of the project's files around each agent turn (default on).
     var autoCheckpoints: Bool?
+    /// Whether panes an agent opened for its subagents close once the work is done (default on).
+    var closeFinishedSubagents: Bool?
     /// Project files only. `setup` runs once in a new worktree workspace (install
     /// dependencies, say) and `run` after it (a dev server). `usePort` also sets PORT to the
     /// workspace's own port, which `VMUX_PORT` always holds.
@@ -50,6 +52,8 @@ struct BrowserBookmarkItem: Codable, Identifiable, Equatable, Sendable {
 }
 
 enum VmuxThemePreset: String, CaseIterable, Codable, Sendable {
+    /// The default: an even dark grey from edge to edge.
+    case charcoal = "Charcoal"
     case matteDark = "Matte Dark"
     case midnightOLED = "Midnight OLED"
     case tokyoNight = "Tokyo Night"
@@ -59,6 +63,7 @@ enum VmuxThemePreset: String, CaseIterable, Codable, Sendable {
 
     var canvasHex: String {
         switch self {
+        case .charcoal: return "#1E1E1E"
         case .matteDark: return "#141414"
         case .midnightOLED: return "#0A0A0C"
         case .tokyoNight: return "#1A1B26"
@@ -142,7 +147,7 @@ enum VmuxConfigService {
     static func createStarterConfig(at url: URL, isProject: Bool) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let starter = VmuxUserConfigFile(
-            themePreset: isProject ? nil : VmuxThemePreset.matteDark.rawValue,
+            themePreset: isProject ? nil : VmuxThemePreset.charcoal.rawValue,
             agentCommand: isProject ? nil : "agy",
             autoResumeAgents: isProject ? nil : false,
             notifyMinSeconds: isProject ? nil : 10,

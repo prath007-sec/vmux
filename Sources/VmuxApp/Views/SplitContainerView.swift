@@ -229,7 +229,8 @@ struct PaneGroupView: View {
                                 workspace: workspace,
                                 paneGroup: paneGroup,
                                 surface: surface,
-                                isSelected: paneGroup.selectedSurfaceID == surfaceID
+                                isSelected: paneGroup.selectedSurfaceID == surfaceID,
+                                isPaneFocused: isPaneFocused
                             )
                         }
                     }
@@ -292,6 +293,7 @@ private struct SurfaceTabChip: View {
     let paneGroup: PaneGroupModel
     let surface: SurfaceModel
     let isSelected: Bool
+    var isPaneFocused: Bool = true
 
     private var isHovering: Bool {
         store.hoveredSurfaceID == surface.id
@@ -310,9 +312,25 @@ private struct SurfaceTabChip: View {
 
         HStack(spacing: 6) {
             HStack(spacing: 6) {
-                Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
-                    .font(.system(size: 11, weight: .regular))
-                    .foregroundStyle(isSelected ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
+                if surface.kind == .terminal, let brand = surface.agentBrand, let icon = AgentIcons.image(for: brand) {
+                    // A pane with an agent in it wears that agent's own icon.
+                    Image(nsImage: icon)
+                        .resizable()
+                        .interpolation(.high)
+                        .frame(width: 15, height: 15)
+                        .help(brand.title)
+                        .accessibilityLabel(brand.title)
+                } else if surface.kind == .terminal, surface.agentState != nil || surface.agentBrand != nil {
+                    // No app to borrow an icon from: a plain agent mark.
+                    Image(systemName: "asterisk")
+                        .font(.system(size: 11, weight: .heavy))
+                        .foregroundStyle(VmuxTheme.agentMark)
+                        .accessibilityLabel("Agent")
+                } else {
+                    Image(systemName: surface.kind == .terminal ? "apple.terminal" : "globe")
+                        .font(.system(size: 11, weight: .regular))
+                        .foregroundStyle(isSelected ? VmuxTheme.iconPrimary : VmuxTheme.iconSecondary)
+                }
 
                 if isRenaming {
                     TextField("Tab title", text: $store.renameSurfaceDraft, onCommit: {
@@ -323,7 +341,8 @@ private struct SurfaceTabChip: View {
                     .foregroundStyle(VmuxTheme.textPrimary)
                     .frame(minWidth: 40, maxWidth: 140)
                 } else {
-                    if let agent = surface.agentState {
+                    // An idle agent needs no light; the mark in front already says it is there.
+                    if let agent = surface.agentState, agent != .idle {
                         AgentStateDot(state: agent)
                     }
                     Text(surface.displayTitle)
@@ -382,6 +401,15 @@ private struct SurfaceTabChip: View {
                 Rectangle()
                     .fill(VmuxTheme.divider)
                     .frame(width: 1)
+            }
+        }
+        .overlay(alignment: .top) {
+            // The tab in front is underlined along its top edge: in blue where the keyboard
+            // is, in grey in the other panes.
+            if isSelected && !hideCollapsedChip {
+                Rectangle()
+                    .fill(isPaneFocused ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.ink.opacity(0.22))
+                    .frame(height: 2)
             }
         }
         .opacity(isBeingDragged ? 0 : 1)

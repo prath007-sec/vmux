@@ -55,10 +55,13 @@ extension AppStore {
             var params = request.params
             if let raw = params["surface_number"], let number = Int(raw) {
                 // A teammate reporting from its own pane; see AgentHookEvent.paneNumberOverride.
-                // If no pane has that number, the pane named by the environment stands.
-                if let surf = surfaces.values.first(where: { $0.shortNumber == number && $0.kind == .terminal }) {
-                    params["surface_id"] = surf.id.uuidString
+                // The number is only sent for vmux's own panes, so one that matches nothing is
+                // a pane that has been closed (its agent saying goodbye as it is killed). Drop
+                // it: the pane named by the environment is the lead's, and must not take it.
+                guard let surf = surfaces.values.first(where: { $0.shortNumber == number && $0.kind == .terminal }) else {
+                    return .success(id: request.id)
                 }
+                params["surface_id"] = surf.id.uuidString
             }
             guard let event = AgentHookEvent(params: params) else {
                 return .failure(id: request.id, error: "Malformed agent event")
@@ -654,6 +657,9 @@ extension AppStore {
                 return .failure(id: request.id, error: "Failed to split pane")
             }
             let newPaneID = findPaneID(forSurfaceID: surf.id, in: ws.id) ?? ws.focusedPaneID
+            if let lead = request.params["spawned_by"].flatMap(UUID.init(uuidString:)), lead != surf.id, surfaces[lead] != nil {
+                surf.subagentOf = lead
+            }
             return .success(id: request.id, data: .object([
                 "workspace_id": .string(ws.id.uuidString),
                 "pane_id": .string(newPaneID.uuidString),

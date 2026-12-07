@@ -168,4 +168,39 @@ import VmuxProtocol
         #expect(ShortcutSpec.parse("ctrl+opt+left")?.glyphs == "⌃⌥←")
         #expect(ShortcutSpec.parse("cmd+,")?.glyphs == "⌘,")
     }
+
+    @Test func anAgentsTerminalTitleBecomesATabName() {
+        #expect(AgentOverview.title(fromTerminalTitle: "✳ Red and blue subagents") == "Red and blue subagents")
+        #expect(AgentOverview.title(fromTerminalTitle: "⠂ Claude Code") == "Claude Code")
+        #expect(AgentOverview.title(fromTerminalTitle: "  2 files changed ") == "2 files changed")
+        #expect(AgentOverview.title(fromTerminalTitle: "✳ ") == nil)
+        #expect(AgentOverview.title(fromTerminalTitle: "") == nil)
+        #expect(AgentOverview.title(fromTerminalTitle: String(repeating: "a", count: 200))?.count == 80)
+    }
+
+    @Test func agentsAreRecognisedFromTheirCommand() {
+        #expect(AgentBrand.identify(commandLine: "claude --resume abc") == .claude)
+        #expect(AgentBrand.identify(commandLine: "/Users/me/.local/bin/agy") == .antigravity)
+        #expect(AgentBrand.identify(commandLine: "node /opt/homebrew/bin/gemini -m pro") == .gemini)
+        #expect(AgentBrand.identify(commandLine: "npx codex") == .codex)
+        #expect(AgentBrand.identify(commandLine: "FOO=1 env cursor-agent") == .cursor)
+        #expect(AgentBrand.identify(commandLine: "/Applications/Vmux.app/Contents/Resources/agent-shims/claude") == .claude)
+        // Not agents: a file that happens to be named after one, a shell, nothing.
+        #expect(AgentBrand.identify(commandLine: "vim claude.md") == nil)
+        #expect(AgentBrand.identify(commandLine: "cat codex") == nil)
+        #expect(AgentBrand.identify(commandLine: "-zsh") == nil)
+        #expect(AgentBrand.identify(commandLine: "") == nil)
+        #expect(AgentBrand.identify(processList: "-zsh\nnode /x/claude\nps -o args=") == .claude)
+        #expect(AgentBrand.identify(processList: "-zsh\npython3 -m http.server") == nil)
+    }
+
+    @Test func subagentPanesCloseOnlyWhenEveryoneIsFinished() {
+        let a = UUID(), b = UUID()
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .idle), (b, nil)]) == [a, b])
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .idle), (b, .working)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .needsInput)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .working, subagents: [(a, .idle)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .needsInput, subagents: [(a, .idle)]).isEmpty)
+        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: []).isEmpty)
+    }
 }

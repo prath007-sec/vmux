@@ -60,6 +60,24 @@ public enum AgentOverview {
         return plain.first?.id
     }
 
+    /// The subagent panes to close now that their lead has finished its turn: all of them,
+    /// but only when the lead is at its prompt and none of them is still working or asking
+    /// something. A pane whose agent has already gone (nil) counts as finished.
+    public static func finishedSubagents(lead: AgentState?, subagents: [(id: UUID, state: AgentState?)]) -> [UUID] {
+        guard lead == .idle, !subagents.isEmpty,
+              subagents.allSatisfy({ $0.state == .idle || $0.state == nil }) else { return [] }
+        return subagents.map(\.id)
+    }
+
+    /// The name an agent gives its terminal, ready to show on a tab: the spinner or status
+    /// mark it puts in front is dropped, and so is anything too long. Nil when nothing is left.
+    public static func title(fromTerminalTitle raw: String) -> String? {
+        let body = raw.drop { !($0.isLetter || $0.isNumber) }
+        let cleaned = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !cleaned.isEmpty else { return nil }
+        return cleaned.count > 80 ? String(cleaned.prefix(79)) + "…" : cleaned
+    }
+
     public static func label(_ state: AgentState?) -> String {
         switch state {
         case .needsInput: return "Needs input"

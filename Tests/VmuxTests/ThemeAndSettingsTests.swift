@@ -143,4 +143,8 @@ import VmuxProtocol
         #expect(WorkspacePorts.setupLine(setup: nil, run: "make serve") == "make serve")
         #expect(WorkspacePorts.setupLine(setup: "  ", run: nil) == nil)
     }
+
+    @Test func onlyServerPortsGetAButtonInTheSidebar() {
+        #expect(WorkspacePorts.worthShowing([65187, 3000, 49191, 8080, 49152, 49151, 0]) == [3000, 8080, 49151])
+    }
 }

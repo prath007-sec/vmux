@@ -55,6 +55,19 @@ struct ThemePalette: Equatable, Sendable {
         // The chrome is a few steps lighter than the canvas. For Matte Dark the canvas itself
         // follows the user's Ghostty background, while the chrome keeps its own neutral grey.
         let base = preset.canvasHex
+        if preset == .charcoal {
+            // One grey throughout: sidebar, bars and terminal share it, and hairlines and the
+            // line on the front tab do the separating.
+            return ThemePalette(
+                isDark: true,
+                canvas: base, sidebar: base, titlebar: base, tabBar: base,
+                tabActive: base, tabHover: shifted(base, by: 8), panel: shifted(base, by: 8),
+                pill: shifted(base, by: 20),
+                foreground: terminalForeground ?? "#E6E6E6", accent: "#3B8EF7",
+                green: "#32D74B", amber: "#FFD60A", red: "#FF453A", link: "#58A6FF",
+                ansi: darkANSI
+            )
+        }
         return ThemePalette(
             isDark: true,
             canvas: preset == .matteDark ? (terminalBackground ?? base) : base,

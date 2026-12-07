@@ -53,8 +53,10 @@ import Foundation
         #expect(env["TMUX_PANE"] == "%4")
         #expect(env["CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS"] == "1")
         #expect(env["PATH"] == "/shims:/usr/bin:/bin")
+        // Full colour: Claude otherwise treats the pane as tmux and uses 256 colours.
+        #expect(env["CLAUDE_CODE_TMUX_TRUECOLOR"] == "1")
         // Values already set (by the zsh wrapper, or by the user) are not replaced.
-        let preset = pane.merging(["TMUX": "t", "TMUX_PANE": "%9", "PATH": "/shims:/bin", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0"]) { $1 }
+        let preset = pane.merging(["TMUX": "t", "TMUX_PANE": "%9", "PATH": "/shims:/bin", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "CLAUDE_CODE_TMUX_TRUECOLOR": "0"]) { $1 }
         #expect(AgentWrapper.teamEnvironment(env: preset, shimDirectory: "/shims").isEmpty)
     }
 }

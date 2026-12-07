@@ -9,6 +9,12 @@ public enum WorkspacePorts {
     public static let blocks = 5600
 
     /// The first port of the block for the workspace numbered `number` (1, 2, 3…).
+    /// Ports worth a button in the sidebar. Those from 49152 up are handed out by the system
+    /// for a program's private use (agents talking to their helpers), not servers to open.
+    public static func worthShowing(_ ports: [Int]) -> [Int] {
+        ports.filter { $0 > 0 && $0 < 49152 }.sorted()
+    }
+
     public static func base(forWorkspace number: Int) -> Int {
         first + ((max(number, 1) - 1) % blocks) * blockSize
     }

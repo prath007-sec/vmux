@@ -118,9 +118,12 @@ final class AppStore {
 
     // Wave 2: Settings, Themes, vmux.json Config & Bookmarks
     var showSettingsSheet: Bool = false
-    var themePreset: VmuxThemePreset = .matteDark
+    var themePreset: VmuxThemePreset = .charcoal
     var socketAccessMode: String = "sameUser"
     var autoCheckpoints: Bool = true
+    var closeFinishedSubagents: Bool = true
+    /// How long a finished subagent's pane stays up so its last words can be read.
+    @ObservationIgnored var subagentLingerSeconds: Double = 8
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
@@ -1601,6 +1604,7 @@ final class AppStore {
             fontSizeOffset = min(max(CGFloat(offset), -4), 14)
         }
         autoCheckpoints = cfg.autoCheckpoints ?? true
+        closeFinishedSubagents = cfg.closeFinishedSubagents ?? true
         socketAccessMode = cfg.socketAccess ?? VmuxSocketServer.AccessMode.sameUser.rawValue
         if let cmd = cfg.agentCommand, !cmd.isEmpty {
             agentCommand = cmd
@@ -1665,7 +1669,9 @@ final class AppStore {
     /// The settings the Settings sheet edits, as they go into the config file.
     var settingsSnapshot: [String: Any?] {
         [
-            "themePreset": themePreset.rawValue,
+            // Left out while it is the default, so a later change of default reaches people
+            // who never chose a theme.
+            "themePreset": themePreset == .charcoal ? nil : themePreset.rawValue,
             "agentCommand": agentCommand,
             "autoResumeAgents": autoResumeAgents,
             "notifyMinSeconds": notifyMinSeconds,
@@ -1675,6 +1681,7 @@ final class AppStore {
             "defaultSSHTransport": defaultSSHTransport,
             "fontSizeOffset": fontSizeOffset == 0 ? nil : Double(fontSizeOffset),
             "autoCheckpoints": autoCheckpoints ? nil : false,
+            "closeFinishedSubagents": closeFinishedSubagents ? nil : false,
             "shortcuts": shortcutOverrides.isEmpty ? nil : shortcutOverrides
         ]
     }
@@ -2491,6 +2498,39 @@ final class AppStore {
         return parts.joined(separator: " · ")
     }
 
+    /// Sidebar: what the workspace's agent last said, or an unread notification.
+    func workspaceMessage(_ workspace: WorkspaceModel) -> String? {
+        // The lead's own latest words come first: a subagent's, or an older notification,
+        // would go stale as soon as the lead says something newer.
+        let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0] }
+        let speaking = panes.filter { $0.agentState != nil && !($0.agentMessage ?? "").isEmpty }
+        if let asking = speaking.first(where: { $0.agentState == .needsInput }) { return asking.agentMessage }
+        if let lead = speaking.first(where: { $0.subagentOf == nil }) ?? speaking.first { return lead.agentMessage }
+        if let unread = notifications.first(where: { $0.workspaceID == workspace.id && !$0.isRead }) {
+            return unread.body.isEmpty ? unread.title : unread.body
+        }
+        return nil
+    }
+
+    /// Sidebar: progress and status entries set through the CLI, on one line.
+    func workspaceStatusDetail(_ workspace: WorkspaceModel) -> String? {
+        var parts: [String] = []
+        if let progress = workspace.progress {
+            let percent = "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
+            parts.append(workspace.progressLabel.map { "\($0) \(percent)" } ?? percent)
+        }
+        for key in workspace.statusEntries.keys.sorted() {
+            if let value = workspace.statusEntries[key], !value.isEmpty { parts.append(value) }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Sidebar: the folder and branch.
+    func workspaceLocation(_ workspace: WorkspaceModel) -> String {
+        guard let primary = primarySurface(for: workspace) else { return "~" }
+        return primary.shortCWD + (primary.gitBranch.map { " · " + $0 + (primary.gitDirty ? "*" : "") } ?? "")
+    }
+
     func listeningPorts(for workspace: WorkspaceModel) -> [Int] {
         var all: Set<Int> = []
         for pid in workspace.paneIDs {
@@ -2502,7 +2542,7 @@ final class AppStore {
                 }
             }
         }
-        return all.sorted()
+        return WorkspacePorts.worthShowing(Array(all))
     }
 
     func unreadCount(for workspace: WorkspaceModel) -> Int {
@@ -2573,7 +2613,10 @@ final class AppStore {
         ))
         if fontSizeOffset != 0 { controller.setFontSize(ghosttyConfig.fontSize + fontSizeOffset) }
         controller.onTitleChange = { [weak self] title in
-            self?.surfaces[surface.id]?.terminalTitle = title
+            // Agents redraw the title many times a second (a spinner in front); only a change
+            // of the words is worth a redraw here.
+            let cleaned = AgentOverview.title(fromTerminalTitle: title)
+            if let surf = self?.surfaces[surface.id], surf.terminalTitle != cleaned { surf.terminalTitle = cleaned }
         }
         controller.onDirectoryChange = { [weak self] dir in
             self?.surfaces[surface.id]?.cwd = dir
@@ -2855,6 +2898,8 @@ final class AppStore {
     // MARK: - Personal Features: Port Toast
 
     func showPortToast(workspaceID: UUID, port: Int) {
+        // Not for the private ports agents open to talk to their helpers.
+        guard !WorkspacePorts.worthShowing([port]).isEmpty else { return }
         portToastDismissTask?.cancel()
         let toast = PortToast(workspaceID: workspaceID, port: port)
         activePortToast = toast

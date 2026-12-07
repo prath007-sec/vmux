@@ -69,6 +69,12 @@ final class SurfaceModel: Identifiable {
     var lastExitCode: Int? = nil
     /// What the agent running in this pane is doing; nil when no agent has reported in.
     var agentState: AgentState? = nil
+    /// Set on a pane an agent opened for a teammate: the pane of the agent that opened it.
+    var subagentOf: UUID? = nil
+    /// Which agent is running in the pane, when one is recognised.
+    var agentBrand: AgentBrand? = nil
+    /// The agent's latest words to the user (its closing message, or what it is asking).
+    var agentMessage: String? = nil
     /// When `agentState` last changed.
     var agentStateSince: Date? = nil
     func setAgentState(_ state: AgentState?) {
@@ -100,6 +106,9 @@ final class SurfaceModel: Identifiable {
         self.cwd = cwd
         self.urlString = urlString
         self.customCommand = customCommand
+        // A pane started straight into an agent (New Agent Tab, a resumed session) never
+        // reports a command from a shell, so recognise it here.
+        self.agentBrand = customCommand.flatMap(AgentBrand.identify(commandLine:))
     }
 
     var shortCWD: String {
@@ -124,6 +133,8 @@ final class SurfaceModel: Identifiable {
         }
         switch kind {
         case .terminal:
+            // An agent names its terminal after the task in hand; show that while it runs.
+            if agentState != nil || agentBrand != nil, let terminalTitle, !terminalTitle.isEmpty { return terminalTitle }
             return folderDisplayName
         case .browser:
             if let pageTitle, !pageTitle.isEmpty {
