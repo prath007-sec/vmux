@@ -1669,7 +1669,9 @@ final class AppStore {
     /// The settings the Settings sheet edits, as they go into the config file.
     var settingsSnapshot: [String: Any?] {
         [
-            "themePreset": themePreset.rawValue,
+            // Left out while it is the default, so a later change of default reaches people
+            // who never chose a theme.
+            "themePreset": themePreset == .charcoal ? nil : themePreset.rawValue,
             "agentCommand": agentCommand,
             "autoResumeAgents": autoResumeAgents,
             "notifyMinSeconds": notifyMinSeconds,

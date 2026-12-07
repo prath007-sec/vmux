@@ -241,8 +241,9 @@ extension AppStore {
         }
 
         // The lead has finished its turn: its subagents' panes have done their job.
-        if closeFinishedSubagents, event.kind == .stop, surf.subagentOf == nil {
-            closeFinishedSubagentPanes(ofLead: surf.id, after: subagentLingerSeconds)
+        // Either side may be the last to stop, so look again on both.
+        if closeFinishedSubagents, event.kind == .stop {
+            closeFinishedSubagentPanes(ofLead: surf.subagentOf ?? surf.id, after: subagentLingerSeconds)
         }
 
         let title: String?

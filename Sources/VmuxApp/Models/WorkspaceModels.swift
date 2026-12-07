@@ -106,6 +106,9 @@ final class SurfaceModel: Identifiable {
         self.cwd = cwd
         self.urlString = urlString
         self.customCommand = customCommand
+        // A pane started straight into an agent (New Agent Tab, a resumed session) never
+        // reports a command from a shell, so recognise it here.
+        self.agentBrand = customCommand.flatMap(AgentBrand.identify(commandLine:))
     }
 
     var shortCWD: String {

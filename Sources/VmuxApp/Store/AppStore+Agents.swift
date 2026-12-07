@@ -292,12 +292,23 @@ extension AppStore {
         guard !finished().isEmpty else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
             guard let self, self.closeFinishedSubagents else { return }
-            let ids = finished()
-            for id in ids {
+            // Closing a pane moves the selection to it; this must not pull the user out of
+            // the workspace they are in, nor take a pane away while they are in it.
+            let selectedBefore = self.selectedWorkspaceID
+            var ids: [UUID] = []
+            for id in finished() {
                 guard let wsID = self.findWorkspaceID(forSurfaceID: id),
-                      let paneID = self.findPaneID(forSurfaceID: id, in: wsID) else { continue }
+                      let paneID = self.findPaneID(forSurfaceID: id, in: wsID),
+                      let ws = self.workspaces.first(where: { $0.id == wsID }) else { continue }
+                let userIsInIt = selectedBefore == wsID && ws.focusedPaneID == paneID
+                    && self.paneGroups[paneID]?.selectedSurfaceID == id
+                if userIsInIt { continue }
+                let focusBefore = ws.focusedPaneID
                 self.closeSurface(id, in: paneID, workspaceID: wsID)
+                if self.paneGroups[focusBefore] != nil { ws.focusedPaneID = focusBefore }
+                ids.append(id)
             }
+            if self.selectedWorkspaceID != selectedBefore { self.selectedWorkspaceID = selectedBefore }
             if !ids.isEmpty {
                 self.recordEvent("agent.subagents_closed", detail: "\(ids.count) finished subagent pane\(ids.count == 1 ? "" : "s") closed")
             }
