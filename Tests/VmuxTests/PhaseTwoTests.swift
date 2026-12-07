@@ -11,6 +11,7 @@ import VmuxProtocol
         #expect(AgentState.after(.sessionStart) == .idle)
         #expect(AgentState.after(.userPromptSubmit) == .working)
         #expect(AgentState.after(.notification) == .needsInput)
+        #expect(AgentState.after(.preToolUse) == .working)
         #expect(AgentState.after(.postToolUse) == .working)
         #expect(AgentState.after(.stop) == .idle)
         #expect(AgentState.after(.sessionEnd) == nil)

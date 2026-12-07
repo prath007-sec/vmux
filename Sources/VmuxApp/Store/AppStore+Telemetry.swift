@@ -142,7 +142,7 @@ extension AppStore {
         if report.event == .prompt {
             // Back at the prompt, so any agent that ran here has gone, even if it was killed
             // and never sent its own goodbye.
-            surf.agentState = nil
+            surf.setAgentState(nil)
         }
         surf.isCommandRunning = (report.event == .command)
         if let tty = report.tty {
@@ -190,7 +190,7 @@ extension AppStore {
         guard let surf = surfaces[event.surfaceID], surf.kind == .terminal else { return false }
         guard isNewestMessage(for: event.surfaceID) else { return true }
         let previous = surf.agentState
-        surf.agentState = AgentState.after(event.kind)
+        surf.setAgentState(AgentState.after(event.kind))
         if event.kind != .sessionEnd {
             surf.lastAgentProvider = event.provider
             if let session = event.sessionID {

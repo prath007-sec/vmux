@@ -13,7 +13,7 @@ public enum AgentState: String, Sendable, Equatable {
     public static func after(_ event: AgentHookEvent.Kind) -> AgentState? {
         switch event {
         case .sessionStart, .stop: return .idle
-        case .userPromptSubmit, .postToolUse: return .working
+        case .userPromptSubmit, .preToolUse, .postToolUse: return .working
         case .notification: return .needsInput
         case .sessionEnd: return nil
         }
@@ -28,6 +28,9 @@ public struct AgentHookEvent: Equatable, Sendable {
         case userPromptSubmit = "UserPromptSubmit"
         case stop = "Stop"
         case notification = "Notification"
+        /// A tool is about to run. Teammates get their task without a prompt event, so this
+        /// is the first sign they are working.
+        case preToolUse = "PreToolUse"
         case postToolUse = "PostToolUse"
     }
 
@@ -56,6 +59,17 @@ public struct AgentHookEvent: Equatable, Sendable {
         let message = params["message"].flatMap { $0.isEmpty ? nil : String($0.prefix(300)) }
         let provider = params["provider"].flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
         self.init(surfaceID: id, kind: kind, provider: provider, sessionID: params["session_id"], message: message)
+    }
+
+    /// The pane number a hook is really running in, when that differs from the pane its
+    /// environment names. Claude starts a teammate with a copy of the lead's environment, so
+    /// the teammate's hooks carry the lead's surface ID; only TMUX_PANE, which Claude sets to
+    /// the teammate's own pane, tells the two apart.
+    public static func paneNumberOverride(env: [String: String]) -> Int? {
+        guard let pane = env["TMUX_PANE"], pane.hasPrefix("%"),
+              let number = Int(pane.dropFirst()), number > 0,
+              let own = env[VmuxDefaults.surfaceNumEnvVar], Int(own) != number else { return nil }
+        return number
     }
 
     /// Builds the request params from the hook's own JSON payload (its stdin).

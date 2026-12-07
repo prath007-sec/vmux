@@ -4,3 +4,4 @@
 /.swiftpm/
 *.xcuserdata
 Resources/AppIcon.iconset/
+graphify-out/

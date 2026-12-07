@@ -48,6 +48,7 @@ struct WindowRootView: View {
             .onAppear {
                 store.openWindowAction = { id in openWindow(id: "main", value: id) }
                 store.openMissingWindows()
+                store.observeDockBadge()
             }
     }
 }
@@ -399,6 +400,11 @@ struct VmuxApp: App {
                     store.jumpToLatestUnreadNotification()
                 }
                 .keyboardShortcut(store.keyboardShortcut("jump-to-latest-unread"))
+
+                Button("Jump to Next Agent Needing Input") {
+                    store.jumpToNextAgentNeedingInput()
+                }
+                .keyboardShortcut(store.keyboardShortcut("jump-to-next-agent-needing-input"))
 
                 Button("Toggle Read / Unread") {
                     store.toggleUnreadOnFocusedSurface()

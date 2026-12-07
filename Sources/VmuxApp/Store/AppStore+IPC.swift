@@ -52,7 +52,15 @@ extension AppStore {
             return .success(id: request.id)
 
         case AgentHookEvent.command:
-            guard let event = AgentHookEvent(params: request.params) else {
+            var params = request.params
+            if let raw = params["surface_number"], let number = Int(raw) {
+                // A teammate reporting from its own pane; see AgentHookEvent.paneNumberOverride.
+                guard let surf = surfaces.values.first(where: { $0.shortNumber == number }) else {
+                    return .failure(id: request.id, error: "Unknown surface")
+                }
+                params["surface_id"] = surf.id.uuidString
+            }
+            guard let event = AgentHookEvent(params: params) else {
                 return .failure(id: request.id, error: "Malformed agent event")
             }
             guard applyAgentEvent(event) else {
@@ -154,6 +162,15 @@ extension AppStore {
             }
             setWorkspaceGroup(ws.id, name: request.params["name"])
             return .success(id: request.id, data: .object(["group": ws.groupName.map { .string($0) } ?? .null]))
+
+        case "agent_overview":
+            return .success(id: request.id, data: .array(agentEntries.map(agentEntryJSON)))
+
+        case "next_agent":
+            guard let entry = jumpToNextAgentNeedingInput() else {
+                return .failure(id: request.id, error: "No agent is waiting for input")
+            }
+            return .success(id: request.id, data: agentEntryJSON(entry))
 
         case "list_shortcuts":
             let conflicts = ShortcutResolver.conflicts(defaults: ShortcutCatalog.defaults, overrides: shortcutOverrides)
