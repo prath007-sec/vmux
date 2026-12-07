@@ -261,3 +261,70 @@ extension ZshReportingTests {
         return String(decoding: data, as: UTF8.self)
     }
 }
+
+/// Checks the startup files exactly as the app writes them, in a throwaway ZDOTDIR.
+@Suite(.serialized) struct GeneratedZshFilesTests {
+    @MainActor private func writeFiles() throws -> String {
+        let dir = NSTemporaryDirectory() + "vmux-zdot-\(UUID().uuidString)"
+        try FileManager.default.createDirectory(atPath: dir + "/home", withIntermediateDirectories: true)
+        for file in TerminalPaneController.zshIntegrationFiles {
+            try file.body.write(toFile: dir + "/" + file.name, atomically: true, encoding: .utf8)
+        }
+        return dir
+    }
+
+    private func run(_ args: [String], env: [String: String]) throws -> (status: Int32, out: String) {
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/zsh")
+        proc.arguments = args
+        proc.environment = env
+        proc.standardInput = FileHandle.nullDevice
+        let pipe = Pipe()
+        proc.standardOutput = pipe
+        proc.standardError = pipe
+        try proc.run()
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        proc.waitUntilExit()
+        return (proc.terminationStatus, String(decoding: data, as: UTF8.self))
+    }
+
+    @Test @MainActor func everyFileParses() throws {
+        let dir = try writeFiles()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        for file in TerminalPaneController.zshIntegrationFiles {
+            let result = try run(["-n", dir + "/" + file.name], env: ["PATH": "/usr/bin:/bin"])
+            #expect(result.status == 0, "\(file.name): \(result.out)")
+        }
+    }
+
+    // Not on the main actor: the server's handler runs there and this test waits for it.
+    @Test func anInteractiveShellLoadsThemAndReports() async throws {
+        let dir = try await writeFiles()
+        defer { try? FileManager.default.removeItem(atPath: dir) }
+        // The user's own .zshrc must still be run.
+        try "USER_RC_RAN=yes\n".write(toFile: dir + "/home/.zshrc", atomically: true, encoding: .utf8)
+
+        let path = TestSocket.tempPath()
+        let captured = ZshReportingTests.Captured()
+        let server = VmuxSocketServer(socketPath: path) { req in
+            captured.add(req)
+            return .success(id: req.id)
+        }
+        try server.start()
+        defer { server.stop(); TestSocket.cleanUp(path) }
+        let surface = UUID().uuidString
+
+        let script = #"__vmux_preexec "make build"; (exit 3); __vmux_precmd; print "user=$USER_RC_RAN zdot=${ZDOTDIR:-unset} claude=$(whence -w claude) hooks=${precmd_functions[(r)__vmux_precmd]}""#
+        let result = try run(["-i", "-c", script], env: [
+            "PATH": "/usr/bin:/bin", "HOME": dir + "/home", "ZDOTDIR": dir, "VMUX_USER_ZDOTDIR": "",
+            "VMUX_SOCKET_PATH": path, "VMUX_SURFACE_ID": surface, "TERM": "dumb"
+        ])
+        #expect(result.out.contains("user=yes zdot=unset claude=claude: function hooks=__vmux_precmd"), "output: \(result.out)")
+
+        let deadline = Date().addingTimeInterval(3)
+        while captured.all.count < 2, Date() < deadline { usleep(20_000) }
+        let events = captured.all.compactMap { ShellReport(params: $0.params) }
+        #expect(events.contains { $0.event == .command }, "got: \(captured.all.map { $0.command + " " + $0.params.description })")
+        #expect(events.contains { $0.event == .prompt && $0.exitCode == 3 })
+    }
+}

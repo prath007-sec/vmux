@@ -437,81 +437,84 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         process.terminate()
     }
 
+    /// The startup files placed in the stand-in ZDOTDIR. Each one runs the user's own file of
+    /// the same name; `.zshrc` then adds the reporting hooks and the agent wrapper.
+    static var zshIntegrationFiles: [(name: String, body: String)] {
+        [
+            (".zshenv", """
+            [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv"
+            """),
+            (".zprofile", """
+            [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile"
+            """),
+            (".zshrc", """
+            if [[ -n "$VMUX_USER_ZDOTDIR" ]]; then
+              export ZDOTDIR="$VMUX_USER_ZDOTDIR"
+            else
+              unset ZDOTDIR
+            fi
+            [[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
+
+            typeset -g __vmux_cmd_active=0
+            typeset -g __vmux_cmd_start=0
+            typeset -g __vmux_cmd_text=""
+            \(ShellIntegrationScripts.zshReporting)
+            __vmux_preexec() {
+              __vmux_cmd_active=1
+              __vmux_cmd_start=$SECONDS
+              __vmux_cmd_text="$1"
+              __vmux_report command
+            }
+            __vmux_precmd() {
+              local exit_code=$?
+              __vmux_report prompt $exit_code
+              if (( __vmux_cmd_active == 1 )); then
+                local elapsed=$(( SECONDS - __vmux_cmd_start ))
+                __vmux_cmd_active=0
+                local threshold=${VMUX_NOTIFY_MIN_SECONDS:-10}
+                if (( elapsed >= threshold )); then
+                  local clean_cmd="${__vmux_cmd_text//[[:cntrl:]]/ }"
+                  clean_cmd="${clean_cmd//;/,}"
+                  clean_cmd="${clean_cmd[1,72]}"
+                  printf '\\e]99;vmux-cmd;%d;%d;%s\\a' "$exit_code" "$elapsed" "$clean_cmd"
+                fi
+              fi
+            }
+            autoload -Uz add-zsh-hook
+            add-zsh-hook preexec __vmux_preexec
+            add-zsh-hook precmd __vmux_precmd
+            if command -v vmux >/dev/null 2>&1; then
+              if ! (( $+functions[compdef] )); then
+                autoload -Uz compinit && compinit -C -u 2>/dev/null
+              fi
+              eval "$(vmux completion zsh 2>/dev/null)" 2>/dev/null || true
+            fi
+            __vmux_claude_exec() {
+              local bin="$1"
+              shift
+              local shim="${VMUX_AGENT_SHIMS_DIR:-/Applications/Vmux.app/Contents/Resources/agent-shims}"
+              local new_path="$PATH"
+              [[ -d "$shim" ]] && new_path="$shim:$PATH"
+              PATH="$new_path" \
+              TMUX="${VMUX_SOCKET_PATH:-/tmp/vmux.sock},$$,0" \
+              TMUX_PANE="%${VMUX_SURFACE_NUM:-1}" \
+              CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 \
+              command "$bin" "$@"
+            }
+            claude() { __vmux_claude_exec claude "$@"; }
+            fcc-claude() { __vmux_claude_exec fcc-claude "$@"; }
+            """),
+            (".zlogin", """
+            [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
+            """)
+        ]
+    }
+
     private static func ensureZshIntegrationDirectory() -> URL? {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        let dir = appSupport.appendingPathComponent("Vmux/shell-integration/zsh", isDirectory: true)
+        let dir = VmuxPaths.zshIntegrationDirectory
         do {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-            let files: [(String, String)] = [
-                (".zshenv", """
-                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zshenv"
-                """),
-                (".zprofile", """
-                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zprofile"
-                """),
-                (".zshrc", """
-                if [[ -n "$VMUX_USER_ZDOTDIR" ]]; then
-                  export ZDOTDIR="$VMUX_USER_ZDOTDIR"
-                else
-                  unset ZDOTDIR
-                fi
-                [[ -f "${ZDOTDIR:-$HOME}/.zshrc" ]] && source "${ZDOTDIR:-$HOME}/.zshrc"
-
-                typeset -g __vmux_cmd_active=0
-                typeset -g __vmux_cmd_start=0
-                typeset -g __vmux_cmd_text=""
-                \(ShellIntegrationScripts.zshReporting)
-                __vmux_preexec() {
-                  __vmux_cmd_active=1
-                  __vmux_cmd_start=$SECONDS
-                  __vmux_cmd_text="$1"
-                  __vmux_report command
-                }
-                __vmux_precmd() {
-                  local exit_code=$?
-                  __vmux_report prompt $exit_code
-                  if (( __vmux_cmd_active == 1 )); then
-                    local elapsed=$(( SECONDS - __vmux_cmd_start ))
-                    __vmux_cmd_active=0
-                    local threshold=${VMUX_NOTIFY_MIN_SECONDS:-10}
-                    if (( elapsed >= threshold )); then
-                      local clean_cmd="${__vmux_cmd_text//[[:cntrl:]]/ }"
-                      clean_cmd="${clean_cmd//;/,}"
-                      clean_cmd="${clean_cmd[1,72]}"
-                      printf '\\e]99;vmux-cmd;%d;%d;%s\\a' "$exit_code" "$elapsed" "$clean_cmd"
-                    fi
-                  fi
-                }
-                autoload -Uz add-zsh-hook
-                add-zsh-hook preexec __vmux_preexec
-                add-zsh-hook precmd __vmux_precmd
-                if command -v vmux >/dev/null 2>&1; then
-                  if ! (( $+functions[compdef] )); then
-                    autoload -Uz compinit && compinit -C -u 2>/dev/null
-                  fi
-                  eval "$(vmux completion zsh 2>/dev/null)" 2>/dev/null || true
-                fi
-                __vmux_claude_exec() {
-                  local bin="$1"
-                  shift
-                  local shim="${VMUX_AGENT_SHIMS_DIR:-/Applications/Vmux.app/Contents/Resources/agent-shims}"
-                  local new_path="$PATH"
-                  [[ -d "$shim" ]] && new_path="$shim:$PATH"
-                  PATH="$new_path" \
-                  TMUX="${VMUX_SOCKET_PATH:-/tmp/vmux.sock},$$,0" \
-                  TMUX_PANE="%${VMUX_SURFACE_NUM:-1}" \
-                  CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS=1 \
-                  command "$bin" "$@"
-                }
-                claude() { __vmux_claude_exec claude "$@"; }
-                fcc-claude() { __vmux_claude_exec fcc-claude "$@"; }
-                """),
-                (".zlogin", """
-                [[ -f "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin" ]] && source "${VMUX_USER_ZDOTDIR:-$HOME}/.zlogin"
-                """)
-            ]
-            for (name, body) in files {
+            for (name, body) in zshIntegrationFiles {
                 let target = dir.appendingPathComponent(name)
                 try body.write(to: target, atomically: true, encoding: .utf8)
             }

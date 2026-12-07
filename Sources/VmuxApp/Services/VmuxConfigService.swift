@@ -52,7 +52,7 @@ enum VmuxThemePreset: String, CaseIterable, Codable, Sendable {
 
 enum VmuxConfigService {
     static var globalConfigURL: URL {
-        URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent(".config/vmux/vmux.json")
+        VmuxPaths.globalConfigFile
     }
 
     static func loadGlobalConfig() -> VmuxUserConfigFile {

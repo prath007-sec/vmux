@@ -9,9 +9,7 @@ extension AppStore {
     // MARK: - Personal Features: Persistence
 
     static var stateFileURL: URL {
-        let appSupport = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return appSupport.appendingPathComponent("Vmux/state.json")
+        VmuxPaths.stateFile
     }
 
     static func todayDateString() -> String {
@@ -23,7 +21,7 @@ extension AppStore {
 
     func setupDefaultsForFreshLaunch() {
         agentCommand = Self.detectDefaultAgentCommand()
-        _ = installHooksAndSkill()
+        if !VmuxPaths.isIsolatedProfile { _ = installHooksAndSkill() }
         dockApps = Self.discoverDefaultDockApps()
         snippets = [
             CommandSnippet(title: "Launch Agent CLI (\(agentCommand))", command: agentCommand),

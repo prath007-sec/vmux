@@ -18,6 +18,8 @@ final class VmuxEventBus: @unchecked Sendable {
     }
 
     private struct Subscriber {
+        /// Descriptor numbers are reused by the system, so a subscriber is known by this.
+        let id: UUID
         let fd: Int32
         let prefixes: [String]
         let queue: DispatchQueue
@@ -30,7 +32,7 @@ final class VmuxEventBus: @unchecked Sendable {
     private let lock = NSLock()
     private var events: [Event] = []
     private var nextSeq: UInt64 = 1
-    private var subscribers: [Int32: Subscriber] = [:]
+    private var subscribers: [UUID: Subscriber] = [:]
     private var heartbeat: DispatchSourceTimer?
 
     init(capacity: Int = 2000, heartbeatInterval: TimeInterval = 15) {
@@ -62,7 +64,7 @@ final class VmuxEventBus: @unchecked Sendable {
 
         let frame = Self.frame(for: event)
         for sub in targets {
-            sub.queue.async { [weak self] in self?.write(frame, to: sub.fd) }
+            sub.queue.async { [weak self] in self?.write(frame, to: sub) }
         }
         return event.seq
     }
@@ -81,7 +83,8 @@ final class VmuxEventBus: @unchecked Sendable {
             gap = afterSeq + 1 < oldest && afterSeq < latest
             replay = events.filter { $0.seq > afterSeq && Self.matches($0.name, prefixes: prefixes) }
         }
-        subscribers[fd] = Subscriber(fd: fd, prefixes: prefixes, queue: queue)
+        let subscriber = Subscriber(id: UUID(), fd: fd, prefixes: prefixes, queue: queue)
+        subscribers[subscriber.id] = subscriber
         startHeartbeatIfNeeded()
         lock.unlock()
 
@@ -92,7 +95,7 @@ final class VmuxEventBus: @unchecked Sendable {
         ]
         let frames = [Self.encode(ack)] + replay.map(Self.frame(for:))
         queue.async { [weak self] in
-            for frame in frames { self?.write(frame, to: fd) }
+            for frame in frames { self?.write(frame, to: subscriber) }
         }
     }
 
@@ -103,6 +106,7 @@ final class VmuxEventBus: @unchecked Sendable {
         heartbeat?.cancel()
         heartbeat = nil
         lock.unlock()
+        // Closed on each subscriber's queue, after any write already under way there.
         for sub in all { sub.queue.async { close(sub.fd) } }
     }
 
@@ -137,9 +141,10 @@ final class VmuxEventBus: @unchecked Sendable {
 
     /// Runs on the subscriber's own queue. A subscriber that cannot be written to (gone, or
     /// too slow to drain within the socket's send timeout) is dropped.
-    private func write(_ data: Data, to fd: Int32) {
+    private func write(_ data: Data, to subscriber: Subscriber) {
+        let fd = subscriber.fd
         lock.lock()
-        let stillAttached = subscribers[fd] != nil
+        let stillAttached = subscribers[subscriber.id] != nil
         lock.unlock()
         guard stillAttached else { return }
         let ok = data.withUnsafeBytes { raw -> Bool in
@@ -153,7 +158,7 @@ final class VmuxEventBus: @unchecked Sendable {
         }
         if !ok {
             lock.lock()
-            let removed = subscribers.removeValue(forKey: fd) != nil
+            let removed = subscribers.removeValue(forKey: subscriber.id) != nil
             lock.unlock()
             if removed { close(fd) }
         }
@@ -177,7 +182,7 @@ final class VmuxEventBus: @unchecked Sendable {
         let frame = Self.encode(["type": "heartbeat", "latest_seq": latest,
                                  "occurred_at": Self.timestampFormatter.string(from: Date())])
         for sub in all {
-            sub.queue.async { [weak self] in self?.write(frame, to: sub.fd) }
+            sub.queue.async { [weak self] in self?.write(frame, to: sub) }
         }
     }
 }

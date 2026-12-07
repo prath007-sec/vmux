@@ -203,12 +203,14 @@ final class AppStore {
     init() {
         setupNotificationsIfBundled()
         dailyTokensDate = Self.todayDateString()
+        // Settings first: restoring panes depends on some of them (auto-resume, for one).
+        reloadConfiguration()
         if !loadPersistedState() {
             setupDefaultsForFreshLaunch()
             _ = createWorkspace(customName: nil, cwd: NSHomeDirectory(), select: true)
         }
         reloadConfiguration()
-        _ = installHooksAndSkill()
+        if !VmuxPaths.isIsolatedProfile { _ = installHooksAndSkill() }
         refreshRunningApps()
         startTelemetryLoop()
         startFocusTimerLoop()
