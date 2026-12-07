@@ -346,7 +346,7 @@ struct VmuxCLI {
                     let v = String(key[key.index(after: eq)...])
                     flags[k] = v
                     flags[k.replacingOccurrences(of: "-", with: "_")] = v
-                } else if key == "json" || key == "follow" || key == "load" || key == "clear" || key == "previous" || key == "close" {
+                } else if key == "json" || key == "follow" || key == "load" || key == "clear" || key == "previous" || key == "close" || key == "visible" {
                     flags[key] = "true"
                 } else if i + 1 < args.count && !args[i + 1].hasPrefix("--") {
                     flags[key] = args[i + 1]
@@ -440,6 +440,12 @@ struct VmuxCLI {
             let sibling = ((selfPath as NSString).resolvingSymlinksInPath as NSString)
                 .deletingLastPathComponent + "/../bin/vmux"
             cliPath = FileManager.default.isExecutableFile(atPath: sibling) ? (sibling as NSString).standardizingPath : nil
+        }
+        if AgentWrapper.shouldInject(args: args, env: env) {
+            let shimDirectory = ((selfPath as NSString).resolvingSymlinksInPath as NSString).deletingLastPathComponent
+            for (key, value) in AgentWrapper.teamEnvironment(env: env, shimDirectory: shimDirectory) {
+                setenv(key, value, 1)
+            }
         }
         let finalArgs = [real] + AgentWrapper.arguments(args: args, env: env, cliPath: cliPath)
         var cArgs: [UnsafeMutablePointer<CChar>?] = finalArgs.map { strdup($0) }
@@ -542,7 +548,7 @@ struct VmuxCLI {
           vmux dock [left|right|top|bottom|center] [--surface <surface:N>] [--target-pane <pane:N>] [--target-workspace <ws>]
           vmux send <text> [--surface <surface:N>] [--newline false]
           vmux send-key <enter|ctrl-c|esc|tab|up|down> [--surface <surface:N>]
-          vmux read-screen [--lines 120] [--surface <surface:N>]
+          vmux read-screen [--lines 120 | --visible] [--surface <surface:N>]
           vmux notify [--title <title>] [--body <body>]
           vmux clear-notifications
           vmux reopen-closed
@@ -607,6 +613,16 @@ struct VmuxCLI {
     }
 
     private static func runTmuxCompatShim(_ args: [String]) {
+        // Debug aid: VMUX_TMUX_SHIM_LOG=<file> records every tmux command an agent sends.
+        if let logPath = ProcessInfo.processInfo.environment["VMUX_TMUX_SHIM_LOG"], !logPath.isEmpty,
+           let handle = FileHandle(forWritingAtPath: logPath) ?? {
+               FileManager.default.createFile(atPath: logPath, contents: nil)
+               return FileHandle(forWritingAtPath: logPath)
+           }() {
+            handle.seekToEndOfFile()
+            handle.write(Data(("tmux " + args.joined(separator: " ") + "\n").utf8))
+            try? handle.close()
+        }
         // Strip leading global tmux options (-S <sock>, -L <name>, -f <cfg>, -V, -u, etc.)
         var idx = 0
         var socketOverride: String? = nil

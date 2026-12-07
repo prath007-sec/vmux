@@ -51,9 +51,12 @@ import VmuxProtocol
 
     @Test func argumentsAreUntouchedWhenNotInjecting() {
         #expect(AgentWrapper.arguments(args: ["mcp", "list"], env: env, cliPath: "/x/vmux") == ["mcp", "list"])
-        #expect(AgentWrapper.arguments(args: ["a"], env: env, cliPath: nil) == ["a"])
+        // Without the CLI there are no hooks to add, but subagent panes still apply.
+        let noHooks = AgentWrapper.arguments(args: ["a"], env: env, cliPath: nil)
+        #expect(!noHooks.contains("--settings") && noHooks.last == "a")
         let injected = AgentWrapper.arguments(args: ["a"], env: env, cliPath: "/x/vmux")
-        #expect(injected.count == 3 && injected[0] == "--settings" && injected[2] == "a")
+        #expect(injected[0] == "--settings" && injected.last == "a")
+        #expect(injected.filter { $0 == "--settings" }.count == 1)
     }
 
     @Test func settingsQuoteAnAwkwardCLIPath() throws {
