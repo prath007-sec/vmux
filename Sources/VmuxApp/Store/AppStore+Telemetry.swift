@@ -193,6 +193,11 @@ extension AppStore {
         if event.isIdlePrompt { return true }
         let previous = surf.agentState
         surf.setAgentState(AgentState.after(event.kind))
+        switch event.kind {
+        case .stop, .notification: if let message = event.message { surf.agentMessage = message }
+        case .userPromptSubmit, .sessionStart, .sessionEnd: surf.agentMessage = nil
+        default: break
+        }
         if event.kind != .sessionEnd {
             surf.lastAgentProvider = event.provider
             if let session = event.sessionID {

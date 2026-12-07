@@ -93,6 +93,8 @@ public struct AgentHookEvent: Equatable, Sendable {
         if let obj = (try? JSONSerialization.jsonObject(with: payload)) as? [String: Any] {
             if let session = obj["session_id"] as? String { params["session_id"] = session }
             if let message = obj["message"] as? String { params["message"] = message }
+            // When a turn ends the agent's closing words come under another name.
+            else if let last = obj["last_assistant_message"] as? String { params["message"] = last }
             if let type = obj["notification_type"] as? String { params["notification_type"] = type }
         }
         return params

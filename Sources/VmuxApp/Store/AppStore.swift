@@ -2491,6 +2491,35 @@ final class AppStore {
         return parts.joined(separator: " · ")
     }
 
+    /// Sidebar: what the workspace's agent last said, or an unread notification.
+    func workspaceMessage(_ workspace: WorkspaceModel) -> String? {
+        if let unread = notifications.first(where: { $0.workspaceID == workspace.id && !$0.isRead }) {
+            return unread.body.isEmpty ? unread.title : unread.body
+        }
+        let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0] }
+        let speaking = panes.filter { $0.agentState != nil && !($0.agentMessage ?? "").isEmpty }
+        return (speaking.first { $0.agentState == .needsInput } ?? speaking.first)?.agentMessage
+    }
+
+    /// Sidebar: progress and status entries set through the CLI, on one line.
+    func workspaceStatusDetail(_ workspace: WorkspaceModel) -> String? {
+        var parts: [String] = []
+        if let progress = workspace.progress {
+            let percent = "\(Int((min(max(progress, 0), 1) * 100).rounded()))%"
+            parts.append(workspace.progressLabel.map { "\($0) \(percent)" } ?? percent)
+        }
+        for key in workspace.statusEntries.keys.sorted() {
+            if let value = workspace.statusEntries[key], !value.isEmpty { parts.append(value) }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
+    }
+
+    /// Sidebar: the folder and branch.
+    func workspaceLocation(_ workspace: WorkspaceModel) -> String {
+        guard let primary = primarySurface(for: workspace) else { return "~" }
+        return primary.shortCWD + (primary.gitBranch.map { " · " + $0 + (primary.gitDirty ? "*" : "") } ?? "")
+    }
+
     func listeningPorts(for workspace: WorkspaceModel) -> [Int] {
         var all: Set<Int> = []
         for pid in workspace.paneIDs {
@@ -2502,7 +2531,7 @@ final class AppStore {
                 }
             }
         }
-        return all.sorted()
+        return WorkspacePorts.worthShowing(Array(all))
     }
 
     func unreadCount(for workspace: WorkspaceModel) -> Int {

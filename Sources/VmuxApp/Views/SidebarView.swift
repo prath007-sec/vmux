@@ -542,16 +542,16 @@ private struct SidebarWorkspaceRow: View {
 
     var body: some View {
         let title = store.workspaceDisplayTitle(workspace)
-        let subtitle = store.workspaceSubtitle(workspace)
+        let message = store.workspaceMessage(workspace)
+        let agent = store.agentState(for: workspace)
+        let statusDetail = store.workspaceStatusDetail(workspace)
+        let location = store.workspaceLocation(workspace)
         let unread = store.unreadCount(for: workspace)
         let attention = store.workspaceNeedsAttention(workspace)
         let ports = store.listeningPorts(for: workspace)
 
-        VStack(alignment: .leading, spacing: 2.5) {
+        VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
-                if let agent = store.agentState(for: workspace) {
-                    AgentStateDot(state: agent, onAccent: isSelected)
-                }
                 if workspace.isMarkedDone {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))
@@ -567,7 +567,7 @@ private struct SidebarWorkspaceRow: View {
                     .foregroundStyle(.white)
                 } else {
                     Text(title)
-                        .font(.system(size: 13, weight: .medium))
+                        .font(.system(size: 13, weight: .semibold))
                         .foregroundStyle(
                             isSelected
                                 ? Color.white
@@ -611,14 +611,41 @@ private struct SidebarWorkspaceRow: View {
                 }
             }
 
-            HStack(spacing: 6) {
-                Text(subtitle)
+            // What the agent last said, in full enough to act on without opening the workspace.
+            if let message, !message.isEmpty {
+                Text(verbatim: message)
                     .font(.system(size: 11.5, weight: .regular))
                     .foregroundStyle(
                         isSelected
-                            ? Color.white.opacity(0.82)
+                            ? Color.white.opacity(0.9)
                             : (attention ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.textSecondary)
                     )
+                    .lineLimit(4)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if agent != nil || statusDetail != nil {
+                HStack(spacing: 5) {
+                    if let agent {
+                        AgentStateDot(state: agent, onAccent: isSelected)
+                        Text(AgentOverview.label(agent))
+                            .font(.system(size: 11.5, weight: .medium))
+                            .foregroundStyle(isSelected ? Color.white : VmuxTheme.textSecondary)
+                    }
+                    if let statusDetail {
+                        Text(verbatim: agent == nil ? statusDetail : "· " + statusDetail)
+                            .font(.system(size: 11.5))
+                            .foregroundStyle(isSelected ? Color.white.opacity(0.82) : VmuxTheme.textSecondary)
+                            .lineLimit(1)
+                    }
+                }
+            }
+
+            HStack(spacing: 6) {
+                Text(verbatim: location)
+                    .font(.system(size: 11, weight: .regular))
+                    .foregroundStyle(isSelected ? Color.white.opacity(0.75) : VmuxTheme.textMuted)
                     .lineLimit(1)
                     .truncationMode(.middle)
 
@@ -657,7 +684,8 @@ private struct SidebarWorkspaceRow: View {
                             store.selectWorkspace(workspace.id)
                             store.openBrowserInSplit(url: "http://localhost:\(port)")
                         } label: {
-                            Text(":\(port)")
+                            // verbatim: a port is not a quantity, so no thousands separator.
+                            Text(verbatim: ":\(port)")
                                 .font(.system(size: 10, weight: .medium, design: .monospaced))
                                 .foregroundStyle(isSelected ? Color.white : VmuxTheme.green)
                                 .padding(.horizontal, 4.5)

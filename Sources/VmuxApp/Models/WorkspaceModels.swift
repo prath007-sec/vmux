@@ -69,6 +69,8 @@ final class SurfaceModel: Identifiable {
     var lastExitCode: Int? = nil
     /// What the agent running in this pane is doing; nil when no agent has reported in.
     var agentState: AgentState? = nil
+    /// The agent's latest words to the user (its closing message, or what it is asking).
+    var agentMessage: String? = nil
     /// When `agentState` last changed.
     var agentStateSince: Date? = nil
     func setAgentState(_ state: AgentState?) {
