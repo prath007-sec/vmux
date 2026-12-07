@@ -108,8 +108,12 @@ extension AppStore {
     /// Opens a new window with a fresh workspace in it.
     @discardableResult
     func newWindow(cwd: String? = nil) -> UUID {
+        let startDirectory = cwd ?? focusedSurface?.cwd
         let id = windowLayout.addWindow()
-        _ = createWorkspace(cwd: cwd ?? focusedSurface?.cwd, select: true, inWindow: id)
+        _ = createWorkspace(cwd: startDirectory, select: true, inWindow: id)
+        // The new window takes focus; say so now instead of waiting for AppKit to report it,
+        // which it does not do while the app is in the background.
+        windowLayout.activate(id)
         openMissingWindows()
         VmuxEventBus.shared.publish("window.opened", payload: ["window": "window:\(windowLayout.number(of: id) ?? 0)"])
         savePersistedState()

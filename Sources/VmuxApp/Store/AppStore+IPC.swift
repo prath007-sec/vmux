@@ -136,11 +136,16 @@ extension AppStore {
                   let from = workspaces.firstIndex(where: { $0.id == ws.id }) else {
                 return .failure(id: request.id, error: "Workspace not found")
             }
+            // Positions count the workspaces of the same window, as the sidebar shows them.
+            let siblings = workspaces(in: windowID(of: ws.id))
             guard let to = request.params["to"],
-                  let index = WorkspaceOrder.targetIndex(for: to, current: from, count: workspaces.count) else {
+                  let current = siblings.firstIndex(where: { $0.id == ws.id }),
+                  let index = WorkspaceOrder.targetIndex(for: to, current: current, count: siblings.count),
+                  let target = workspaces.firstIndex(where: { $0.id == siblings[index].id }) else {
                 return .failure(id: request.id, error: "Missing or invalid 'to': a position, first, last, up or down")
             }
-            moveWorkspace(ws.id, toIndex: index)
+            _ = from
+            moveWorkspace(ws.id, toIndex: target)
             return .success(id: request.id, data: .object(["index": .int(index + 1)]))
 
         case "set_group":
@@ -332,7 +337,13 @@ extension AppStore {
             let name = request.params["name"]
             let cwd = request.params["cwd"] ?? NSHomeDirectory()
             let cmd = request.params["command"]
-            let ws = createWorkspace(customName: name, cwd: cwd, command: cmd, select: true)
+            // A workspace asked for from inside a pane opens in that pane's window, not in
+            // whichever window happens to have focus.
+            let callerWindow = (request.params["workspace_id"] ?? request.params["workspace"])
+                .flatMap { UUID(uuidString: $0) }
+                .flatMap { id in workspaces.contains(where: { $0.id == id }) ? windowID(of: id) : nil }
+            let targetWindow = request.params["window"].flatMap { resolveWindow($0) } ?? callerWindow
+            let ws = createWorkspace(customName: name, cwd: cwd, command: cmd, select: true, inWindow: targetWindow)
             let pg = paneGroups[ws.focusedPaneID]
             return .success(id: request.id, data: .object([
                 "workspace_id": .string(ws.id.uuidString),
