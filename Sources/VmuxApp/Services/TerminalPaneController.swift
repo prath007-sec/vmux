@@ -80,6 +80,8 @@ final class OutputRingBuffer: @unchecked Sendable {
 final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcessDelegate {
     let surfaceID: UUID
     let surfaceShortNumber: Int
+    /// Shortest command, in seconds, that raises a "finished" notification in new panes.
+    static var notifyMinSeconds: Int?
     var paneID: UUID
     var workspaceID: UUID
     let terminalView: VmuxTerminalView
@@ -205,9 +207,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
     }
 
     private func registerOSCHandlers() {
-        oscObservation = terminalView.observeOscEvents(codes: [99]) { [weak self] event in
+        oscObservation = terminalView.observeOscEvents(codes: [9, 99, 777]) { [weak self] event in
             guard let payload = String(bytes: event.payload, encoding: .utf8), !payload.isEmpty else { return }
-            if payload.hasPrefix("vmux-cmd;") {
+            if event.code == 99, payload.hasPrefix("vmux-cmd;") {
                 let parts = payload.split(separator: ";", maxSplits: 3, omittingEmptySubsequences: false)
                 let exitCode = parts.count > 1 ? (Int(parts[1]) ?? 0) : 0
                 let elapsed = parts.count > 2 ? (Int(parts[2]) ?? 0) : 0
@@ -222,11 +224,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
                 return
             }
 
-            let parts = payload.split(separator: ";", maxSplits: 1, omittingEmptySubsequences: false)
-            let body = parts.count == 2 ? String(parts[1]) : payload
-            guard !body.isEmpty else { return }
+            guard let parsed = OSCNotification.parse(code: event.code, payload: payload) else { return }
             Task { @MainActor [weak self] in
-                self?.onNotification?("Agent Notification", body, "osc99")
+                self?.onNotification?(parsed.title ?? "Notification", parsed.body, "osc\(event.code)")
             }
         }
     }
@@ -277,6 +277,9 @@ final class TerminalPaneController: NSObject, TerminalViewDelegate, LocalProcess
         // Lets the shell's agent wrapper find the shim of the app that started it,
         // whether that is the installed copy or a development build.
         envDict["VMUX_AGENT_SHIMS_DIR"] = agentShimsDir
+        if envDict["VMUX_NOTIFY_MIN_SECONDS"] == nil, let seconds = Self.notifyMinSeconds {
+            envDict["VMUX_NOTIFY_MIN_SECONDS"] = "\(seconds)"
+        }
         if !resBinDir.isEmpty {
             // Hooks call the CLI by absolute path, so they work whatever PATH the agent has.
             envDict["VMUX_CLI_PATH"] = resBinDir + "/vmux"

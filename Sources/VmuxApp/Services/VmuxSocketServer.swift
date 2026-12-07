@@ -216,8 +216,11 @@ final class VmuxSocketServer {
             if clientFlags >= 0 {
                 _ = fcntl(clientFD, F_SETFL, clientFlags & ~O_NONBLOCK)
             }
+            // macOS refuses this option once the peer has hung up, which a client that sends
+            // and leaves at once (the shell integration) often has by now. Writing to such a
+            // socket would raise SIGPIPE and end the app, so it gets no reply at all.
             var noSigPipe: Int32 = 1
-            setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
+            let canReply = setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size)) == 0
 
             let seconds = Int(readTimeout)
             var timeout = timeval(
@@ -230,12 +233,12 @@ final class VmuxSocketServer {
             acceptedCount += 1
             let sequence = acceptedCount
             clientQueue.async { [weak self] in
-                self?.serve(fd: clientFD, sequence: sequence)
+                self?.serve(fd: clientFD, sequence: sequence, canReply: canReply)
             }
         }
     }
 
-    private func serve(fd: Int32, sequence: UInt64) {
+    private func serve(fd: Int32, sequence: UInt64, canReply: Bool) {
         var buffer = Data()
         var chunk = [UInt8](repeating: 0, count: 16 * 1024)
         var newlineIndex: Data.Index?
@@ -247,7 +250,7 @@ final class VmuxSocketServer {
                 buffer.append(contentsOf: chunk[0..<n])
                 newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n"))
                 if newlineIndex == nil, buffer.count > maxLineBytes {
-                    Self.send(.failure(id: "unknown", error: "Request too large"), to: fd)
+                    if canReply { Self.send(.failure(id: "unknown", error: "Request too large"), to: fd) }
                     close(fd)
                     return
                 }
@@ -267,7 +270,7 @@ final class VmuxSocketServer {
         // fails to decode is answered with an error below.
         let lineData = newlineIndex.map { buffer.subdata(in: buffer.startIndex..<$0) } ?? buffer
         guard lineData.count <= maxLineBytes else {
-            Self.send(.failure(id: "unknown", error: "Request too large"), to: fd)
+            if canReply { Self.send(.failure(id: "unknown", error: "Request too large"), to: fd) }
             close(fd)
             return
         }
@@ -281,7 +284,7 @@ final class VmuxSocketServer {
             } catch {
                 response = .failure(id: "unknown", error: "Invalid JSON request: \(error.localizedDescription)")
             }
-            Self.send(response, to: fd)
+            if canReply { Self.send(response, to: fd) }
             close(fd)
         }
     }

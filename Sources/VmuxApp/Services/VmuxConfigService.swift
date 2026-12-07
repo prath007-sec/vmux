@@ -12,6 +12,9 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var agentCommand: String?
     var autoResumeAgents: Bool?
     var notifyMinSeconds: Int?
+    /// Shell command run for each notification that raises a banner. It receives
+    /// VMUX_NOTIFICATION_TITLE, _BODY and _SOURCE in its environment.
+    var notificationCommand: String?
     var defaultBrowserURL: String?
     var defaultSSHTransport: String?
     var commands: [VmuxProjectCommand]?

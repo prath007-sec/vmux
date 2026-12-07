@@ -83,7 +83,10 @@ final class AppStore {
     var showSettingsSheet: Bool = false
     var themePreset: VmuxThemePreset = .matteDark
     var autoResumeAgents: Bool = false
-    var notifyMinSeconds: Int = 10
+    var notifyMinSeconds: Int = 10 {
+        didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
+    }
+    var notificationCommand: String = ""
     var defaultBrowserURL: String = "https://www.google.com"
     var defaultSSHTransport: String = "ssh"
     var browserBookmarks: [BrowserBookmarkItem] = []
@@ -1522,6 +1525,9 @@ final class AppStore {
         if let minSec = cfg.notifyMinSeconds, minSec >= 1 {
             notifyMinSeconds = minSec
         }
+        if let cmd = cfg.notificationCommand {
+            notificationCommand = cmd
+        }
         if let url = cfg.defaultBrowserURL, !url.isEmpty {
             defaultBrowserURL = url
         }
@@ -2125,12 +2131,22 @@ final class AppStore {
             && (paneGroups[paneID]?.selectedSurfaceID == surfaceID)
             && NSApp.isActive
 
-        if source == "shell-hook" && isFocusedNow {
-            return
+        let now = Date()
+        let isRepeat = notifications.prefix(8).contains {
+            $0.surfaceID == surfaceID && $0.title == title && $0.body == body
+                && now.timeIntervalSince($0.timestamp) < 3
         }
+        let effects = NotificationPolicy.effects(for: .init(
+            source: source,
+            isFocused: isFocusedNow,
+            appIsActive: NSApp.isActive,
+            agentIsReporting: surfaces[surfaceID]?.agentState != nil,
+            isRepeat: isRepeat
+        ))
+        guard effects.record else { return }
 
         if let surf = surfaces[surfaceID] {
-            surf.needsAttention = !isFocusedNow || source == "cli"
+            surf.needsAttention = effects.markUnread
             surf.attentionReason = body.isEmpty ? title : body
         }
 
@@ -2140,7 +2156,7 @@ final class AppStore {
             surfaceID: surfaceID,
             title: title,
             body: body,
-            isRead: isFocusedNow && source != "cli",
+            isRead: !effects.markUnread,
             source: source
         )
         notifications.insert(item, at: 0)
@@ -2148,10 +2164,31 @@ final class AppStore {
             notifications.removeLast(notifications.count - 100)
         }
 
-        if !NSApp.isActive {
+        if effects.requestAttention {
             NSApp.requestUserAttention(.informationalRequest)
         }
-        postSystemNotificationIfAvailable(title: title, body: body)
+        if effects.banner {
+            postSystemNotificationIfAvailable(title: title, body: body)
+            runNotificationCommand(title: title, body: body, source: source)
+        }
+    }
+
+    /// Runs the user's own notification command, if they set one, without waiting for it.
+    private func runNotificationCommand(title: String, body: String, source: String) {
+        let command = notificationCommand.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !command.isEmpty else { return }
+        let proc = Process()
+        proc.executableURL = URL(fileURLWithPath: "/bin/sh")
+        proc.arguments = ["-c", command]
+        var env = ProcessInfo.processInfo.environment
+        env["VMUX_NOTIFICATION_TITLE"] = title
+        env["VMUX_NOTIFICATION_BODY"] = body
+        env["VMUX_NOTIFICATION_SOURCE"] = source
+        proc.environment = env
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
+        try? proc.run()
     }
 
     func toggleUnreadOnFocusedSurface() {
