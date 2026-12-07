@@ -98,6 +98,23 @@ struct PersistedSurface: Codable, Equatable, Sendable {
     var autoResumeCommand: String? = nil
 }
 
+extension PersistedSurface {
+    /// The single place a live surface is turned into its saved form.
+    init(surface s: SurfaceModel, scrollbackSnapshot: String?) {
+        self.init(
+            id: s.id,
+            kind: s.kind,
+            customTitle: s.customTitle,
+            cwd: s.cwd,
+            urlString: s.urlString,
+            scrollbackSnapshot: scrollbackSnapshot,
+            lastAgentProvider: s.lastAgentProvider,
+            lastAgentSessionID: s.lastAgentSessionID,
+            autoResumeCommand: s.autoResumeCommand
+        )
+    }
+}
+
 struct PersistedPaneGroup: Codable, Equatable, Sendable {
     let id: UUID
     let selectedSurfaceID: UUID

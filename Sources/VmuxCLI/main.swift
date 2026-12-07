@@ -216,7 +216,7 @@ struct VmuxCLI {
 
         let request = VmuxRequest(command: command, params: params)
         do {
-            let response = try sendRequest(request, socketPath: VmuxDefaults.socketPath)
+            let response = try sendRequest(request, socketPath: VmuxDefaults.clientSocketPath)
             let encoder = JSONEncoder()
             encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
             if let data = try? encoder.encode(response), let str = String(data: data, encoding: .utf8) {
@@ -225,7 +225,7 @@ struct VmuxCLI {
             exit(response.ok ? 0 : 1)
         } catch {
             fputs("vmux error: \(error.localizedDescription)\n", stderr)
-            fputs("Is Vmux running? (Socket: \(VmuxDefaults.socketPath))\n", stderr)
+            fputs("Is Vmux running? (Socket: \(VmuxDefaults.clientSocketPath))\n", stderr)
             exit(1)
         }
     }
@@ -442,44 +442,15 @@ struct VmuxCLI {
         guard idx < args.count else { exit(0) }
         let sub = args[idx]
         let rest = Array(args.dropFirst(idx + 1))
-        let targetSocket = socketOverride ?? VmuxDefaults.socketPath
+        let targetSocket = socketOverride ?? VmuxDefaults.clientSocketPath
         var params = defaultEnvParams()
 
-        func parseTmux(_ argv: [String]) -> (opts: [String: String], bools: Set<String>, pos: [String]) {
-            var opts: [String: String] = [:]
-            var bools: Set<String> = []
-            var pos: [String] = []
-            var i = 0
-            let takesVal: Set<String> = ["-t", "-c", "-F", "-l", "-n", "-s", "-T", "-x", "-y"]
-            while i < argv.count {
-                let a = argv[i]
-                if a == "--" {
-                    if i + 1 < argv.count {
-                        pos.append(contentsOf: argv[(i + 1)...])
-                    }
-                    break
-                }
-                if a.hasPrefix("-") && a.count >= 2 && !a.hasPrefix("--") {
-                    if takesVal.contains(a), i + 1 < argv.count {
-                        opts[a] = argv[i + 1]
-                        i += 2
-                        continue
-                    } else if a.count > 2 {
-                        for ch in a.dropFirst() {
-                            bools.insert("-\(ch)")
-                        }
-                    } else {
-                        bools.insert(a)
-                    }
-                } else {
-                    pos.append(a)
-                }
-                i += 1
-            }
-            return (opts, bools, pos)
-        }
+        // The shim keeps the older behaviour of acting on the focused pane when a tmux
+        // target no longer exists; agent tooling built on tmux expects that.
+        params[ExplicitReferenceCheck.lenientKey] = "true"
 
-        let parsed = parseTmux(rest)
+        let tmuxArgs = TmuxArguments.parse(rest, subcommand: sub)
+        let parsed = (opts: tmuxArgs.options, bools: tmuxArgs.flags, pos: tmuxArgs.positionals)
         var targetWasWindow = false
         if let target = parsed.opts["-t"], !target.isEmpty {
             if target.hasPrefix("%") {
@@ -694,11 +665,12 @@ struct VmuxCLI {
         case "send-keys", "send":
             var tokens = parsed.pos
             var pressEnter = false
-            if tokens.last == "Enter" || tokens.last == "C-m" {
+            let literal = parsed.bools.contains("-l")
+            if !literal, tokens.last == "Enter" || tokens.last == "C-m" {
                 pressEnter = true
                 tokens.removeLast()
             }
-            if tokens == ["C-c"] {
+            if !literal, tokens == ["C-c"] {
                 params["key"] = "ctrl-c"
                 _ = try? sendRequest(VmuxRequest(command: "send_key", params: params), socketPath: targetSocket)
                 exit(0)

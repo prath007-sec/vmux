@@ -943,17 +943,7 @@ final class AppStore {
             }
             return trimmed
         }()
-        return PersistedSurface(
-            id: s.id,
-            kind: s.kind,
-            customTitle: s.customTitle,
-            cwd: s.cwd,
-            urlString: s.urlString,
-            scrollbackSnapshot: snapshot,
-            lastAgentProvider: s.lastAgentProvider,
-            lastAgentSessionID: s.lastAgentSessionID,
-            autoResumeCommand: s.autoResumeCommand
-        )
+        return PersistedSurface(surface: s, scrollbackSnapshot: snapshot)
     }
 
     private func makePersistedWorkspaceSnapshot(_ ws: WorkspaceModel) -> PersistedWorkspace? {
@@ -2471,54 +2461,8 @@ final class AppStore {
     }
 
     func savePersistedState() {
-        let persistedWorkspaces: [PersistedWorkspace] = workspaces.compactMap { ws in
-            let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
-                guard let pg = paneGroups[pid] else { return nil }
-                let persistedSurfaces: [PersistedSurface] = pg.surfaceIDs.compactMap { sid in
-                    guard let s = surfaces[sid] else { return nil }
-                    let snapshot: String? = {
-                        guard s.kind == .terminal,
-                              let raw = terminalControllers[sid]?.readScreenText(maxLines: 150) else {
-                            return nil
-                        }
-                        let trimmed = raw.trimmingCharacters(in: .newlines)
-                        guard !trimmed.isEmpty else { return nil }
-                        if trimmed.count > 16_384 {
-                            return String(trimmed.suffix(16_384))
-                        }
-                        return trimmed
-                    }()
-                    return PersistedSurface(
-                        id: s.id,
-                        kind: s.kind,
-                        customTitle: s.customTitle,
-                        cwd: s.cwd,
-                        urlString: s.urlString,
-                        scrollbackSnapshot: snapshot
-                    )
-                }
-                guard !persistedSurfaces.isEmpty else { return nil }
-                return PersistedPaneGroup(
-                    id: pg.id,
-                    selectedSurfaceID: pg.selectedSurfaceID,
-                    surfaces: persistedSurfaces
-                )
-            }
-            guard !persistedPanes.isEmpty else { return nil }
-            return PersistedWorkspace(
-                id: ws.id,
-                customName: ws.customName,
-                isMarkedDone: ws.isMarkedDone,
-                groupName: ws.groupName,
-                notes: ws.notes,
-                todos: ws.todos,
-                sshHost: ws.sshHost,
-                sshTransport: ws.sshTransport,
-                root: ws.root,
-                focusedPaneID: ws.focusedPaneID,
-                panes: persistedPanes
-            )
-        }
+        // One builder for every save path, so fields cannot drift between them.
+        let persistedWorkspaces: [PersistedWorkspace] = workspaces.compactMap { makePersistedWorkspaceSnapshot($0) }
 
         let state = PersistedAppState(
             sidebarWidth: sidebarWidth,
@@ -3119,6 +3063,38 @@ final class AppStore {
     // MARK: - IPC Command Router (Full cmux CLI parity)
 
     func handleIPCRequest(_ request: VmuxRequest) async -> VmuxResponse {
+        if let problem = ExplicitReferenceCheck.firstUnresolved(
+            in: request.params,
+            workspaceExists: { self.resolveWorkspace(from: ["workspace": $0], allowFallbackToSelected: false) != nil },
+            paneExists: { self.explicitPaneExists($0) },
+            surfaceExists: { self.explicitSurfaceExists($0) }
+        ) {
+            return .failure(id: request.id, error: problem)
+        }
+        return await routeIPCRequest(request)
+    }
+
+    private func explicitPaneExists(_ raw: String) -> Bool {
+        if let uuid = UUID(uuidString: raw) {
+            return paneGroups[uuid] != nil
+        }
+        if raw.hasPrefix("pane:"), let num = Int(raw.dropFirst("pane:".count)) {
+            return paneGroups.values.contains(where: { $0.shortNumber == num })
+        }
+        return false
+    }
+
+    private func explicitSurfaceExists(_ raw: String) -> Bool {
+        if let uuid = UUID(uuidString: raw) {
+            return surfaces[uuid] != nil
+        }
+        if raw.hasPrefix("surface:"), let num = Int(raw.dropFirst("surface:".count)) {
+            return surfaces.values.contains(where: { $0.shortNumber == num })
+        }
+        return false
+    }
+
+    private func routeIPCRequest(_ request: VmuxRequest) async -> VmuxResponse {
         switch request.command {
         case "ping":
             return .success(id: request.id, data: .object([

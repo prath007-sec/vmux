@@ -2,41 +2,74 @@ import Foundation
 import Darwin
 import VmuxProtocol
 
+/// Unix-domain control socket: one JSON request line in, one JSON response line out, then close.
+///
+/// - Each connection is served on its own work item, so a client that connects and never
+///   writes cannot hold up the others; it is dropped after `readTimeout`.
+/// - Only processes running as the same user are served.
+/// - A socket another live instance is listening on is never taken over.
 final class VmuxSocketServer {
+    enum StartError: Error, LocalizedError {
+        case pathTooLong
+        case socketInUse(String)
+        case notASocket(String)
+
+        var errorDescription: String? {
+            switch self {
+            case .pathTooLong: return "Socket path too long"
+            case .socketInUse(let path): return "Another vmux instance is already listening on \(path)"
+            case .notASocket(let path): return "\(path) exists and is not a socket"
+            }
+        }
+    }
+
     private let socketPath: String
+    private let readTimeout: TimeInterval
+    private let maxLineBytes: Int
     private let handler: @MainActor (VmuxRequest) async -> VmuxResponse
     private var serverFD: Int32 = -1
     private var acceptSource: DispatchSourceRead?
-    private let queue = DispatchQueue(label: "dev.vmux.socket-server", qos: .userInitiated)
+    /// Inode of the socket file this instance created; guards against unlinking someone else's.
+    private var boundInode: ino_t?
+    private let acceptQueue = DispatchQueue(label: "dev.vmux.socket-server.accept", qos: .userInitiated)
+    private let clientQueue = DispatchQueue(label: "dev.vmux.socket-server.clients", qos: .userInitiated, attributes: .concurrent)
 
-    init(socketPath: String, handler: @escaping @MainActor (VmuxRequest) async -> VmuxResponse) {
+    init(
+        socketPath: String,
+        readTimeout: TimeInterval = 5,
+        maxLineBytes: Int = 4 * 1024 * 1024,
+        handler: @escaping @MainActor (VmuxRequest) async -> VmuxResponse
+    ) {
         self.socketPath = socketPath
+        self.readTimeout = readTimeout
+        self.maxLineBytes = maxLineBytes
         self.handler = handler
     }
 
     func start() throws {
-        unlink(socketPath)
+        guard var addr = Self.makeAddress(socketPath) else {
+            throw StartError.pathTooLong
+        }
+
+        Self.prepareParentDirectory(for: socketPath)
+
+        // A file may already be there. If something answers on it, it belongs to a running
+        // instance and must be left alone; otherwise it is a leftover from a crash.
+        var existing = stat()
+        if lstat(socketPath, &existing) == 0 {
+            guard (existing.st_mode & S_IFMT) == S_IFSOCK else {
+                // Never delete something that is not a socket.
+                throw StartError.notASocket(socketPath)
+            }
+            if Self.somethingIsListening(on: addr) {
+                throw StartError.socketInUse(socketPath)
+            }
+            unlink(socketPath)
+        }
 
         let fd = socket(AF_UNIX, SOCK_STREAM, 0)
         guard fd >= 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-        }
-
-        var addr = sockaddr_un()
-        addr.sun_family = sa_family_t(AF_UNIX)
-        let pathBytes = socketPath.utf8CString
-        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
-        guard pathBytes.count <= maxLen else {
-            close(fd)
-            throw NSError(domain: "VmuxSocketServer", code: 1, userInfo: [NSLocalizedDescriptionKey: "Socket path too long"])
-        }
-
-        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
-            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen) { dest in
-                for i in 0..<pathBytes.count {
-                    dest[i] = pathBytes[i]
-                }
-            }
         }
 
         let bindResult = withUnsafePointer(to: &addr) { ptr in
@@ -50,24 +83,29 @@ final class VmuxSocketServer {
             throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EADDRINUSE)
         }
 
-        // Enforce owner-only socket permissions (rw-------)
+        // Owner-only before the socket starts accepting.
         _ = chmod(socketPath, mode_t(0o600))
 
-        guard listen(fd, 32) == 0 else {
+        var created = stat()
+        if lstat(socketPath, &created) == 0 {
+            boundInode = created.st_ino
+        }
+
+        guard listen(fd, 64) == 0 else {
             let err = errno
             close(fd)
+            unlinkIfOwned()
             throw POSIXError(POSIXErrorCode(rawValue: err) ?? .EIO)
         }
 
-        // Non-blocking accept
         let flags = fcntl(fd, F_GETFL, 0)
         _ = fcntl(fd, F_SETFL, flags | O_NONBLOCK)
 
         self.serverFD = fd
 
-        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
+        let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: acceptQueue)
         source.setEventHandler { [weak self] in
-            self?.acceptPendingConnections()
+            self?.acceptPendingConnections(serverFD: fd)
         }
         source.setCancelHandler {
             close(fd)
@@ -80,94 +118,175 @@ final class VmuxSocketServer {
         acceptSource?.cancel()
         acceptSource = nil
         serverFD = -1
-        unlink(socketPath)
+        unlinkIfOwned()
+    }
+
+    /// Test hook: stop listening but leave the socket file behind, as a crash would.
+    func abandonForTesting() {
+        acceptSource?.cancel()
+        acceptSource = nil
+        serverFD = -1
+        boundInode = nil
     }
 
     var isHealthyOnDisk: Bool {
-        guard serverFD >= 0 else { return false }
+        guard serverFD >= 0, let boundInode else { return false }
         var st = stat()
-        guard stat(socketPath, &st) == 0 else { return false }
-        return (st.st_mode & S_IFMT) == S_IFSOCK
+        guard lstat(socketPath, &st) == 0 else { return false }
+        return (st.st_mode & S_IFMT) == S_IFSOCK && st.st_ino == boundInode
     }
 
-    private func acceptPendingConnections() {
-        while serverFD >= 0 {
-            var clientAddr = sockaddr_un()
-            var clientLen = socklen_t(MemoryLayout<sockaddr_un>.size)
-            let clientFD = withUnsafeMutablePointer(to: &clientAddr) { ptr in
-                ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                    accept(serverFD, sockPtr, &clientLen)
+    // MARK: - Setup helpers
+
+    private func unlinkIfOwned() {
+        guard let inode = boundInode else { return }
+        boundInode = nil
+        var st = stat()
+        if lstat(socketPath, &st) == 0, st.st_ino == inode {
+            unlink(socketPath)
+        }
+    }
+
+    private static func makeAddress(_ path: String) -> sockaddr_un? {
+        var addr = sockaddr_un()
+        addr.sun_family = sa_family_t(AF_UNIX)
+        let pathBytes = path.utf8CString
+        let maxLen = MemoryLayout.size(ofValue: addr.sun_path)
+        guard pathBytes.count <= maxLen else { return nil }
+        withUnsafeMutablePointer(to: &addr.sun_path) { ptr in
+            ptr.withMemoryRebound(to: CChar.self, capacity: maxLen) { dest in
+                for i in 0..<pathBytes.count {
+                    dest[i] = pathBytes[i]
                 }
             }
+        }
+        return addr
+    }
+
+    /// Creates the socket's directory when missing, private to the user. An existing
+    /// directory (such as /tmp) is left as it is.
+    private static func prepareParentDirectory(for path: String) {
+        let dir = (path as NSString).deletingLastPathComponent
+        guard !dir.isEmpty, !FileManager.default.fileExists(atPath: dir) else { return }
+        try? FileManager.default.createDirectory(
+            atPath: dir,
+            withIntermediateDirectories: true,
+            attributes: [.posixPermissions: 0o700]
+        )
+    }
+
+    private static func somethingIsListening(on address: sockaddr_un) -> Bool {
+        let probe = socket(AF_UNIX, SOCK_STREAM, 0)
+        guard probe >= 0 else { return false }
+        defer { close(probe) }
+        var addr = address
+        let rc = withUnsafePointer(to: &addr) { ptr in
+            ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
+                connect(probe, sockPtr, socklen_t(MemoryLayout<sockaddr_un>.size))
+            }
+        }
+        return rc == 0
+    }
+
+    // MARK: - Connections
+
+    private func acceptPendingConnections(serverFD fd: Int32) {
+        while true {
+            let clientFD = accept(fd, nil, nil)
             if clientFD < 0 {
                 break
             }
-            // Clear inherited O_NONBLOCK so handleClient performs blocking reads/writes cleanly
+
+            // Same-user peers only.
+            var peerUID: uid_t = 0
+            var peerGID: gid_t = 0
+            guard getpeereid(clientFD, &peerUID, &peerGID) == 0, peerUID == geteuid() else {
+                close(clientFD)
+                continue
+            }
+
             let clientFlags = fcntl(clientFD, F_GETFL, 0)
             if clientFlags >= 0 {
                 _ = fcntl(clientFD, F_SETFL, clientFlags & ~O_NONBLOCK)
             }
             var noSigPipe: Int32 = 1
             setsockopt(clientFD, SOL_SOCKET, SO_NOSIGPIPE, &noSigPipe, socklen_t(MemoryLayout<Int32>.size))
-            handleClient(fd: clientFD)
+
+            let seconds = Int(readTimeout)
+            var timeout = timeval(
+                tv_sec: seconds,
+                tv_usec: Int32((readTimeout - TimeInterval(seconds)) * 1_000_000)
+            )
+            setsockopt(clientFD, SOL_SOCKET, SO_RCVTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+            setsockopt(clientFD, SOL_SOCKET, SO_SNDTIMEO, &timeout, socklen_t(MemoryLayout<timeval>.size))
+
+            clientQueue.async { [weak self] in
+                self?.serve(fd: clientFD)
+            }
         }
     }
 
-    private func handleClient(fd: Int32) {
-        queue.async { [handler] in
-            var buffer = Data()
-            var chunk = [UInt8](repeating: 0, count: 4096)
+    private func serve(fd: Int32) {
+        var buffer = Data()
+        var chunk = [UInt8](repeating: 0, count: 16 * 1024)
+        var newlineIndex: Data.Index?
 
-            // Read until newline or EOF
-            while true {
-                let n = read(fd, &chunk, chunk.count)
-                if n > 0 {
-                    buffer.append(contentsOf: chunk[0..<n])
-                    if buffer.contains(UInt8(ascii: "\n")) {
-                        break
-                    }
-                } else {
-                    break
+        // Read until newline, EOF, timeout, or the size limit.
+        while newlineIndex == nil {
+            let n = read(fd, &chunk, chunk.count)
+            if n > 0 {
+                buffer.append(contentsOf: chunk[0..<n])
+                newlineIndex = buffer.firstIndex(of: UInt8(ascii: "\n"))
+                if newlineIndex == nil, buffer.count > maxLineBytes {
+                    Self.send(.failure(id: "unknown", error: "Request too large"), to: fd)
+                    close(fd)
+                    return
                 }
-            }
-
-            guard !buffer.isEmpty else {
-                close(fd)
-                return
-            }
-
-            let lineData: Data
-            if let newlineIdx = buffer.firstIndex(of: UInt8(ascii: "\n")) {
-                lineData = buffer.subdata(in: 0..<newlineIdx)
+            } else if n < 0, errno == EINTR {
+                continue
             } else {
-                lineData = buffer
+                break
             }
+        }
 
-            let decoder = JSONDecoder()
-            let encoder = JSONEncoder()
+        guard !buffer.isEmpty else {
+            close(fd)
+            return
+        }
+        // No newline: accept a complete line only if the peer closed its side (EOF),
+        // which the read loop reports the same way as a timeout. A partial line that
+        // fails to decode is answered with an error below.
+        let lineData = newlineIndex.map { buffer.subdata(in: buffer.startIndex..<$0) } ?? buffer
+        guard lineData.count <= maxLineBytes else {
+            Self.send(.failure(id: "unknown", error: "Request too large"), to: fd)
+            close(fd)
+            return
+        }
 
-            Task {
-                let response: VmuxResponse
-                do {
-                    let req = try decoder.decode(VmuxRequest.self, from: lineData)
-                    response = await handler(req)
-                } catch {
-                    response = .failure(id: "unknown", error: "Invalid JSON request: \(error.localizedDescription)")
-                }
+        let handler = self.handler
+        Task {
+            let response: VmuxResponse
+            do {
+                let req = try JSONDecoder().decode(VmuxRequest.self, from: lineData)
+                response = await handler(req)
+            } catch {
+                response = .failure(id: "unknown", error: "Invalid JSON request: \(error.localizedDescription)")
+            }
+            Self.send(response, to: fd)
+            close(fd)
+        }
+    }
 
-                if var outData = try? encoder.encode(response) {
-                    outData.append(UInt8(ascii: "\n"))
-                    outData.withUnsafeBytes { rawBuf in
-                        guard let base = rawBuf.baseAddress else { return }
-                        var totalSent = 0
-                        while totalSent < outData.count {
-                            let written = write(fd, base.advanced(by: totalSent), outData.count - totalSent)
-                            if written <= 0 { break }
-                            totalSent += written
-                        }
-                    }
-                }
-                close(fd)
+    private static func send(_ response: VmuxResponse, to fd: Int32) {
+        guard var outData = try? JSONEncoder().encode(response) else { return }
+        outData.append(UInt8(ascii: "\n"))
+        outData.withUnsafeBytes { rawBuf in
+            guard let base = rawBuf.baseAddress else { return }
+            var totalSent = 0
+            while totalSent < outData.count {
+                let written = write(fd, base.advanced(by: totalSent), outData.count - totalSent)
+                if written <= 0 { break }
+                totalSent += written
             }
         }
     }
