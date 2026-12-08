@@ -122,8 +122,8 @@ final class AppStore {
     var socketAccessMode: String = "sameUser"
     var autoCheckpoints: Bool = true
     var closeFinishedSubagents: Bool = true
+    var subagentWorkspaces: Bool = false
     /// How long a finished subagent's pane stays up so its last words can be read.
-    @ObservationIgnored var subagentLingerSeconds: Double = 8
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
@@ -411,6 +411,8 @@ final class AppStore {
     }
 
     func closeWorkspace(_ id: UUID) {
+        // What is nested under it goes first: subagents do not outlive their agent's workspace.
+        for child in workspaces.filter({ $0.parentWorkspaceID == id }) { closeWorkspace(child.id) }
         guard let idx = workspaces.firstIndex(where: { $0.id == id }) else { return }
         let ws = workspaces[idx]
         sshTunnelManager.stopTunnels(for: id)
@@ -1033,6 +1035,8 @@ final class AppStore {
     }
 
     func makePersistedWorkspaceSnapshot(_ ws: WorkspaceModel) -> PersistedWorkspace? {
+        // A sub-workspace holds subagents, which cannot be brought back once gone.
+        guard ws.parentWorkspaceID == nil else { return nil }
         let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
             guard let pg = paneGroups[pid] else { return nil }
             let persistedSurfaces = pg.surfaceIDs.compactMap { sid in
@@ -1605,6 +1609,7 @@ final class AppStore {
         }
         autoCheckpoints = cfg.autoCheckpoints ?? true
         closeFinishedSubagents = cfg.closeFinishedSubagents ?? true
+        subagentWorkspaces = cfg.subagentWorkspaces ?? false
         socketAccessMode = cfg.socketAccess ?? VmuxSocketServer.AccessMode.sameUser.rawValue
         if let cmd = cfg.agentCommand, !cmd.isEmpty {
             agentCommand = cmd
@@ -1682,6 +1687,7 @@ final class AppStore {
             "fontSizeOffset": fontSizeOffset == 0 ? nil : Double(fontSizeOffset),
             "autoCheckpoints": autoCheckpoints ? nil : false,
             "closeFinishedSubagents": closeFinishedSubagents ? nil : false,
+            "subagentWorkspaces": subagentWorkspaces ? true : nil,
             "shortcuts": shortcutOverrides.isEmpty ? nil : shortcutOverrides
         ]
     }
@@ -2504,8 +2510,8 @@ final class AppStore {
         // would go stale as soon as the lead says something newer.
         let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0] }
         let speaking = panes.filter { $0.agentState != nil && !($0.agentMessage ?? "").isEmpty }
-        if let asking = speaking.first(where: { $0.agentState == .needsInput }) { return asking.agentMessage }
-        if let lead = speaking.first(where: { $0.subagentOf == nil }) ?? speaking.first { return lead.agentMessage }
+        if let asking = speaking.first(where: { $0.agentState == .needsInput }) { return asking.agentMessage.map(AgentOverview.plainMessage) }
+        if let lead = speaking.first(where: { $0.subagentOf == nil }) ?? speaking.first { return lead.agentMessage.map(AgentOverview.plainMessage) }
         if let unread = notifications.first(where: { $0.workspaceID == workspace.id && !$0.isRead }) {
             return unread.body.isEmpty ? unread.title : unread.body
         }
@@ -2527,6 +2533,11 @@ final class AppStore {
 
     /// Sidebar: the folder and branch.
     func workspaceLocation(_ workspace: WorkspaceModel) -> String {
+        // A sub-workspace says who is in it.
+        if workspace.parentWorkspaceID != nil {
+            let names = workspace.paneIDs.compactMap { paneGroups[$0] }.compactMap { surfaces[$0.selectedSurfaceID]?.displayTitle }
+            if !names.isEmpty { return names.joined(separator: " · ") }
+        }
         guard let primary = primarySurface(for: workspace) else { return "~" }
         return primary.shortCWD + (primary.gitBranch.map { " · " + $0 + (primary.gitDirty ? "*" : "") } ?? "")
     }
@@ -2609,7 +2620,7 @@ final class AppStore {
             extraEnvironment: WorkspacePorts.environment(
                 forWorkspace: workspaces.first(where: { $0.id == workspaceID })?.shortNumber ?? max(nextWorkspaceNum - 1, 1),
                 setPORT: VmuxConfigService.loadProjectConfig(in: surface.cwd)?.usePort == true
-            )
+            ).merging(closeFinishedSubagents ? [:] : [AgentWrapper.keepSubagentsEnvVar: "1"]) { $1 }
         ))
         if fontSizeOffset != 0 { controller.setFontSize(ghosttyConfig.fontSize + fontSizeOffset) }
         controller.onTitleChange = { [weak self] title in

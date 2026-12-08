@@ -217,6 +217,7 @@ struct SidebarView: View {
                             index: idx,
                             isSelected: selectedID == workspace.id
                         )
+                        .padding(.leading, workspace.parentWorkspaceID != nil ? 14 : 0)
                     }
 
                     let groupNames: [String] = {
@@ -265,6 +266,7 @@ struct SidebarView: View {
                                     index: idx,
                                     isSelected: selectedID == workspace.id
                                 )
+                                .padding(.leading, workspace.parentWorkspaceID != nil ? 14 : 0)
                             }
                         }
                     }
@@ -552,6 +554,12 @@ private struct SidebarWorkspaceRow: View {
 
         VStack(alignment: .leading, spacing: 3) {
             HStack(spacing: 6) {
+                if workspace.parentWorkspaceID != nil {
+                    Image(systemName: "arrow.turn.down.right")
+                        .font(.system(size: 9.5, weight: .semibold))
+                        .foregroundStyle(isSelected ? Color.white.opacity(0.8) : VmuxTheme.textMuted)
+                        .accessibilityLabel("Sub-workspace")
+                }
                 if workspace.isMarkedDone {
                     Image(systemName: "checkmark.circle.fill")
                         .font(.system(size: 11))

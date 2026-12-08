@@ -66,6 +66,14 @@ extension AppStore {
             guard let event = AgentHookEvent(params: params) else {
                 return .failure(id: request.id, error: "Malformed agent event")
             }
+            if let reason = shutdownRequestForLead(event) {
+                // The lead is sent back to work, so it has not stopped: its status, the
+                // "finished" notification and the checkpoint wait for the real stop. Its
+                // answer is kept, since the stop that follows will have nothing to add.
+                if let message = event.message { surfaces[event.surfaceID]?.agentMessage = message }
+                recordEvent("agent.shutdown_requested", detail: reason, workspaceID: findWorkspaceID(forSurfaceID: event.surfaceID))
+                return .success(id: request.id, data: .object(["block_reason": .string(reason)]))
+            }
             guard applyAgentEvent(event) else {
                 return .failure(id: request.id, error: "Unknown surface")
             }
@@ -482,6 +490,8 @@ extension AppStore {
                     "ref": .string("workspace:\(ws.shortNumber)"),
                     "name": .string(workspaceDisplayTitle(ws)),
                     "subtitle": .string(workspaceSubtitle(ws)),
+                    "message": workspaceMessage(ws).map { .string($0) } ?? .null,
+                    "parent": ws.parentWorkspaceID.flatMap { id in workspaces.first { $0.id == id } }.map { .string("workspace:\($0.shortNumber)") } ?? .null,
                     "selected": .bool(ws.id == selectedWorkspace(in: windowID(of: ws.id))?.id),
                     "window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 1)"),
                     "done": .bool(ws.isMarkedDone),
@@ -629,13 +639,53 @@ extension AppStore {
                   let resolvedPaneID = findPaneID(forSurfaceID: sid, in: resolvedWSID) else {
                 return .failure(id: request.id, error: "Surface not found")
             }
+            // A pane closed by a command (an agent shutting a subagent down, most often) must
+            // not move the user to that pane's workspace.
+            let selectedBefore = selectedWorkspaceID
+            let typingIn = focusedSurface?.id
             closeSurface(sid, in: resolvedPaneID, workspaceID: resolvedWSID)
+            if let before = selectedBefore, before != resolvedWSID, workspaces.contains(where: { $0.id == before }) {
+                if selectedWorkspaceID != before { selectedWorkspaceID = before }
+                // Closing moved the keyboard to a pane of the other workspace; give it back.
+                if let typingIn, surfaces[typingIn] != nil { focusNativeView(forSurfaceID: typingIn) }
+            }
             return .success(id: request.id, data: .object([
                 "closed_surface_id": .string(sid.uuidString),
                 "workspace_id": .string(resolvedWSID.uuidString)
             ]))
 
         case "split":
+            // An agent asking for a pane beside one that has since closed: open it beside
+            // the agent's own pane, not beside whatever happens to be in front.
+            var splitParams = request.params
+            if let lead = splitParams["spawned_by"].flatMap(UUID.init(uuidString:)), surfaces[lead] != nil,
+               let named = splitParams["surface"], !explicitSurfaceExists(named) {
+                for key in ["surface", "pane", "workspace"] { splitParams.removeValue(forKey: key) }
+                splitParams["surface_id"] = lead.uuidString
+            }
+            let request = VmuxRequest(id: request.id, command: request.command, params: splitParams)
+            // With sub-workspaces on, an agent's subagents go in one nested under its workspace.
+            if subagentWorkspaces, request.params["type"] != "browser",
+               let lead = request.params["spawned_by"].flatMap(UUID.init(uuidString:)), surfaces[lead] != nil,
+               let leadWSID = findWorkspaceID(forSurfaceID: lead),
+               let leadWS = workspaces.first(where: { $0.id == leadWSID }) {
+                // An agent that itself lives in a sub-workspace keeps its helpers there.
+                let home = leadWS.parentWorkspaceID.flatMap { id in workspaces.first { $0.id == id } } ?? leadWS
+                let named = resolveWorkspace(from: request.params).map { resolveSurfaceID(from: request.params, in: $0) }
+                guard let surf = openSubagentPaneInSubWorkspace(
+                    leadWorkspace: home, beside: named, command: request.params["command"], cwd: request.params["cwd"]
+                ), let wsID = findWorkspaceID(forSurfaceID: surf.id) else {
+                    return .failure(id: request.id, error: "Failed to open a pane for the subagent")
+                }
+                if lead != surf.id { surf.subagentOf = lead }
+                return .success(id: request.id, data: .object([
+                    "workspace_id": .string(wsID.uuidString),
+                    "pane_id": .string((findPaneID(forSurfaceID: surf.id, in: wsID) ?? UUID()).uuidString),
+                    "surface_id": .string(surf.id.uuidString),
+                    "surface_ref": .string("surface:\(surf.shortNumber)"),
+                    "kind": .string(surf.kind.rawValue)
+                ]))
+            }
             guard let ws = resolveWorkspace(from: request.params) else {
                 return .failure(id: request.id, error: "Workspace not found")
             }
@@ -1257,7 +1307,10 @@ extension AppStore {
             guard let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: !strict) else {
                 return .failure(id: request.id, error: "Window not found")
             }
-            let paneNums: [JSONValue] = ws.paneIDs.compactMap { pid in
+            // Panes in a sub-workspace count as the parent's: to the agent that opened them
+            // they are still its panes.
+            let nested = workspaces.filter { $0.parentWorkspaceID == ws.id }.flatMap(\.paneIDs)
+            let paneNums: [JSONValue] = (ws.paneIDs + nested).compactMap { pid in
                 guard let pg = paneGroups[pid], let surf = surfaces[pg.selectedSurfaceID] else { return nil }
                 return .string("%\(surf.shortNumber)")
             }

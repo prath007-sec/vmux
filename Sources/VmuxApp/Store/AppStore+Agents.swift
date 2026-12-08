@@ -281,38 +281,43 @@ extension AppStore {
 
     // MARK: - Subagent panes
 
-    /// Closes the panes `lead` opened for its subagents, if all of them are finished both now
-    /// and after `delay`. The wait leaves time to read what they said, and lets a lead that
-    /// stopped only for a moment (more work on the way) keep its team.
-    func closeFinishedSubagentPanes(ofLead lead: UUID, after delay: Double) {
-        func finished() -> [UUID] {
-            let subs = surfaces.values.filter { $0.subagentOf == lead }.map { (id: $0.id, state: $0.agentState) }
-            return AgentOverview.finishedSubagents(lead: surfaces[lead]?.agentState, subagents: subs)
+    /// The sub-workspace holding `parent`'s subagents, if it has one.
+    func subagentWorkspace(of parent: WorkspaceModel) -> WorkspaceModel? {
+        workspaces.first { $0.parentWorkspaceID == parent.id }
+    }
+
+    /// Opens a pane for a subagent of the agent in `leadWorkspace`, in the sub-workspace
+    /// nested under it (made on first use). The user stays where they are.
+    func openSubagentPaneInSubWorkspace(leadWorkspace: WorkspaceModel, beside target: UUID?, command: String?, cwd: String?) -> SurfaceModel? {
+        let selectedBefore = selectedWorkspaceID
+        defer { if selectedWorkspaceID != selectedBefore { selectedWorkspaceID = selectedBefore } }
+        if let child = subagentWorkspace(of: leadWorkspace) {
+            // Beside the pane asked for when it is in the sub-workspace, else after the last.
+            let panes = child.paneIDs
+            let targetPane = target.flatMap { findPaneID(forSurfaceID: $0, in: child.id) } ?? panes.last ?? child.focusedPaneID
+            return splitPane(
+                workspaceID: child.id, targetPaneID: targetPane,
+                direction: SubWorkspaces.splitsSideBySide(existingPanes: panes.count) ? .horizontal : .vertical,
+                command: command, cwdOverride: cwd ?? primarySurface(for: leadWorkspace)?.cwd, select: false
+            )
         }
-        guard !finished().isEmpty else { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
-            guard let self, self.closeFinishedSubagents else { return }
-            // Closing a pane moves the selection to it; this must not pull the user out of
-            // the workspace they are in, nor take a pane away while they are in it.
-            let selectedBefore = self.selectedWorkspaceID
-            var ids: [UUID] = []
-            for id in finished() {
-                guard let wsID = self.findWorkspaceID(forSurfaceID: id),
-                      let paneID = self.findPaneID(forSurfaceID: id, in: wsID),
-                      let ws = self.workspaces.first(where: { $0.id == wsID }) else { continue }
-                let userIsInIt = selectedBefore == wsID && ws.focusedPaneID == paneID
-                    && self.paneGroups[paneID]?.selectedSurfaceID == id
-                if userIsInIt { continue }
-                let focusBefore = ws.focusedPaneID
-                self.closeSurface(id, in: paneID, workspaceID: wsID)
-                if self.paneGroups[focusBefore] != nil { ws.focusedPaneID = focusBefore }
-                ids.append(id)
-            }
-            if self.selectedWorkspaceID != selectedBefore { self.selectedWorkspaceID = selectedBefore }
-            if !ids.isEmpty {
-                self.recordEvent("agent.subagents_closed", detail: "\(ids.count) finished subagent pane\(ids.count == 1 ? "" : "s") closed")
-            }
+        let child = createWorkspace(
+            customName: SubWorkspaces.title,
+            cwd: cwd ?? primarySurface(for: leadWorkspace)?.cwd,
+            command: command, select: false, inWindow: windowID(of: leadWorkspace.id)
+        )
+        child.parentWorkspaceID = leadWorkspace.id
+        child.groupName = leadWorkspace.groupName
+        // Listed straight under its parent.
+        if let from = workspaces.firstIndex(where: { $0.id == child.id }) {
+            workspaces.remove(at: from)
+            let at = SubWorkspaces.insertionIndex(
+                order: workspaces.map(\.id), parents: workspaces.map(\.parentWorkspaceID), parent: leadWorkspace.id
+            ) ?? workspaces.count
+            workspaces.insert(child, at: at)
         }
+        recordEvent("agent.subworkspace", detail: "Sub-workspace for \(workspaceDisplayTitle(leadWorkspace))", workspaceID: leadWorkspace.id)
+        return primarySurface(for: child)
     }
 
     // MARK: - Checkpoints

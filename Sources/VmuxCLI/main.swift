@@ -450,7 +450,22 @@ struct VmuxCLI {
         let payload = isatty(STDIN_FILENO) == 0 ? FileHandle.standardInput.readDataToEndOfFile() : Data()
         var params = AgentHookEvent.params(event: event, surfaceID: surface, payload: payload)
         if let number = AgentHookEvent.paneNumberOverride(env: env) { params["surface_number"] = String(number) }
-        _ = try? sendRequest(VmuxRequest(command: AgentHookEvent.command, params: params), socketPath: socket, timeout: 1)
+        // On a stop, say which teammates this agent has heard back from. The end of the
+        // session log is enough: reports arrive after the teammates were started.
+        if let path = params.removeValue(forKey: "transcript_path"), let handle = FileHandle(forReadingAtPath: path) {
+            let size = (try? handle.seekToEnd()) ?? 0
+            let span: UInt64 = 6_000_000
+            try? handle.seek(toOffset: size > span ? size - span : 0)
+            let text = String(decoding: (try? handle.readToEnd()) ?? Data(), as: UTF8.self)
+            let reports = TeammateReports.latest(inTranscript: text)
+            if !reports.isEmpty { params["teammate_reports"] = TeammateReports.encode(reports) }
+        }
+        let response = try? sendRequest(VmuxRequest(command: AgentHookEvent.command, params: params), socketPath: socket, timeout: 1)
+        // The app may ask Claude to carry on (to shut finished teammates down).
+        if event == AgentHookEvent.Kind.stop.rawValue,
+           let reason = response?.data?.objectValue?["block_reason"]?.stringValue, !reason.isEmpty {
+            print(AgentHookEvent.stopBlockOutput(reason: reason))
+        }
         exit(0)
     }
 
@@ -701,12 +716,13 @@ struct VmuxCLI {
         let targetSocket = socketOverride ?? VmuxDefaults.clientSocketPath
         var params = defaultEnvParams()
 
-        // The shim keeps the older behaviour of acting on the focused pane when a tmux
-        // target no longer exists; agent tooling built on tmux expects that.
-        params[ExplicitReferenceCheck.lenientKey] = "true"
-
         let tmuxArgs = TmuxArguments.parse(rest, subcommand: sub)
         let parsed = (opts: tmuxArgs.options, bools: tmuxArgs.flags, pos: tmuxArgs.positionals)
+        // A window or session that no longer exists falls back to the focused pane, which
+        // agent tooling built on tmux expects. A named pane never does.
+        if TmuxArguments.mayFallBackToFocused(subcommand: sub, target: parsed.opts["-t"]) {
+            params[ExplicitReferenceCheck.lenientKey] = "true"
+        }
         var targetWasWindow = false
         if let target = parsed.opts["-t"], !target.isEmpty {
             if target.hasPrefix("%") {

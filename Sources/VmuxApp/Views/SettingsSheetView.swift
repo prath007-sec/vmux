@@ -112,11 +112,17 @@ struct SettingsSheetView: View {
                                 .toggleStyle(.switch)
                                 .help("Lets you roll the files back from Checkpoints… in the command palette. Kept inside the repository, out of your branches and stashes.")
 
-                            Toggle("Close Subagent Panes When Their Work Is Done", isOn: $store.closeFinishedSubagents)
+                            Toggle("Open Subagents in a Sub-Workspace Under the Agent's Workspace", isOn: $store.subagentWorkspaces)
                                 .font(.system(size: 12))
                                 .foregroundStyle(VmuxTheme.textPrimary)
                                 .toggleStyle(.switch)
-                                .help("A few seconds after the agent that opened them finishes its turn, provided none of them is still working or waiting on you.")
+                                .help("Off: subagents open as split panes beside the agent. On: they open in a workspace nested under the agent's in the sidebar, which you can click to watch them.")
+
+                            Toggle("Have Agents Shut Their Subagents Down When Done", isOn: $store.closeFinishedSubagents)
+                                .font(.system(size: 12))
+                                .foregroundStyle(VmuxTheme.textPrimary)
+                                .toggleStyle(.switch)
+                                .help("The agent is asked to shut each subagent down once it has reported back, which closes its pane. Applies to agents started after the change.")
 
                             HStack {
                                 Text("Run on Each Notification")

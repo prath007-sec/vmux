@@ -60,13 +60,49 @@ public enum AgentOverview {
         return plain.first?.id
     }
 
-    /// The subagent panes to close now that their lead has finished its turn: all of them,
-    /// but only when the lead is at its prompt and none of them is still working or asking
-    /// something. A pane whose agent has already gone (nil) counts as finished.
-    public static func finishedSubagents(lead: AgentState?, subagents: [(id: UUID, state: AgentState?)]) -> [UUID] {
-        guard lead == .idle, !subagents.isEmpty,
-              subagents.allSatisfy({ $0.state == .idle || $0.state == nil }) else { return [] }
-        return subagents.map(\.id)
+    /// One of a lead's subagent panes, as far as closing it is concerned.
+    public struct Subagent: Equatable, Sendable {
+        public let name: String
+        public let state: AgentState?
+        /// It has ended at least one turn. A teammate that has only just been started is
+        /// idle too, but has done nothing yet.
+        public let finishedATurn: Bool
+        /// The lead has received a message from it since it was started. Until then its
+        /// result is still on the way, and shutting it down would lose it.
+        public let reported: Bool
+        public init(name: String, state: AgentState?, finishedATurn: Bool, reported: Bool) {
+            self.name = name; self.state = state; self.finishedATurn = finishedATurn; self.reported = reported
+        }
+    }
+
+    /// What to tell a lead that is about to stop while finished teammates are still running,
+    /// or nil to let it stop. Asked once per turn: never while it is already carrying on at
+    /// a hook's request, and only when every teammate has finished and been heard from: one
+    /// still working, or whose report is still on its way, will wake the lead again by itself.
+    public static func shutdownRequest(subagents: [Subagent], stopHookActive: Bool) -> String? {
+        guard !stopHookActive, !subagents.isEmpty,
+              subagents.allSatisfy({ $0.finishedATurn && $0.state == .idle && $0.reported }) else { return nil }
+        let names = subagents.map(\.name).sorted().joined(separator: ", ")
+        let one = subagents.count == 1
+        return "vmux: your teammate\(one ? "" : "s") (\(names)) \(one ? "has" : "have") reported back and \(one ? "is" : "are") still running. "
+            + "Shut \(one ? "it" : "each one") down if you have no further work for it (stop its task, or send it a shutdown request), "
+            + "so that its pane closes and it leaves your teammate list. If \(one ? "it" : "one") still has work to do, leave it running and just end your turn. "
+            + "You have already given the user your answer: do not repeat it; end with one short line at most.\n"
+    }
+
+    /// An agent's message as plain words for a sidebar row: the marks it uses for emphasis,
+    /// code and lists are dropped, and blank lines closed up.
+    public static func plainMessage(_ message: String) -> String {
+        var lines: [String] = []
+        for raw in message.split(separator: "\n") {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            while line.hasPrefix("#") || line.hasPrefix(">") { line.removeFirst() }
+            for bullet in ["- ", "* "] where line.hasPrefix(bullet) { line = "• " + line.dropFirst(2) }
+            line = line.trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
     }
 
     /// The name an agent gives its terminal, ready to show on a tab: the spinner or status
