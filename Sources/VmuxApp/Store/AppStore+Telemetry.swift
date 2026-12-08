@@ -260,12 +260,6 @@ extension AppStore {
             }
         }
 
-        // The lead has finished its turn: its subagents' panes have done their job.
-        // Either side may be the last to stop, so look again on both.
-        if closeFinishedSubagents, event.kind == .stop {
-            closeFinishedSubagentPanes(ofLead: surf.subagentOf ?? surf.id, after: subagentLingerSeconds)
-        }
-
         let title: String?
         switch event.kind {
         case .notification: title = "Agent needs input"
@@ -280,7 +274,9 @@ extension AppStore {
                 paneID: paneID,
                 surfaceID: surf.id,
                 title: title,
-                body: event.message ?? surf.displayTitle,
+                // After a stop that only finished a chore set by a hook, the answer worth
+                // showing is the one kept from before it.
+                body: (event.kind == .stop ? surf.agentMessage.map(AgentOverview.plainMessage) : nil) ?? event.message ?? surf.displayTitle,
                 source: "agent"
             )
         }

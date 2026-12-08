@@ -194,19 +194,9 @@ import VmuxProtocol
         #expect(AgentBrand.identify(processList: "-zsh\npython3 -m http.server") == nil)
     }
 
-    @Test func subagentPanesCloseOnlyWhenEveryoneIsFinished() {
-        let a = UUID(), b = UUID()
-        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .idle), (b, nil)]) == [a, b])
-        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .idle), (b, .working)]).isEmpty)
-        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: [(a, .needsInput)]).isEmpty)
-        #expect(AgentOverview.finishedSubagents(lead: .working, subagents: [(a, .idle)]).isEmpty)
-        #expect(AgentOverview.finishedSubagents(lead: .needsInput, subagents: [(a, .idle)]).isEmpty)
-        #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: []).isEmpty)
-    }
-
     @Test func aSidebarMessageIsShownWithoutMarkdownMarks() {
-        let raw = "Both are done:\n\n- `green` said **green**\n- `yellow` said **yellow**\n\n## Notes\nNo files were read."
-        #expect(AgentOverview.plainMessage(raw) == "Both are done:\n• green said green\n• yellow said yellow\nNotes\nNo files were read.")
+        let raw = "Both are done:\n\n- `green` said **green**\n- `yellow` said **yellow**\n\n## Notes\n> quoted words\nNo files were read."
+        #expect(AgentOverview.plainMessage(raw) == "Both are done:\n• green said green\n• yellow said yellow\nNotes\nquoted words\nNo files were read.")
         #expect(AgentOverview.plainMessage("plain words") == "plain words")
         #expect(AgentOverview.plainMessage("") == "")
     }

@@ -118,7 +118,7 @@ struct SettingsSheetView: View {
                                 .toggleStyle(.switch)
                                 .help("Off: subagents open as split panes beside the agent. On: they open in a workspace nested under the agent's in the sidebar, which you can click to watch them.")
 
-                            Toggle("Close Subagent Panes When Their Work Is Done", isOn: $store.closeFinishedSubagents)
+                            Toggle("Have Agents Shut Their Subagents Down When Done", isOn: $store.closeFinishedSubagents)
                                 .font(.system(size: 12))
                                 .foregroundStyle(VmuxTheme.textPrimary)
                                 .toggleStyle(.switch)

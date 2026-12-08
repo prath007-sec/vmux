@@ -81,7 +81,7 @@ import Foundation
         typealias Sub = AgentOverview.Subagent
         let done = [Sub(name: "red", state: .idle, finishedATurn: true, reported: true), Sub(name: "blue", state: .idle, finishedATurn: true, reported: true)]
         let reason = AgentOverview.shutdownRequest(subagents: done, stopHookActive: false)
-        #expect(reason?.contains("(blue, red)") == true && reason?.contains("Shut each of them down") == true)
+        #expect(reason?.contains("(blue, red)") == true && reason?.contains("Shut each one down if you have no further work for it") == true)
         // Never twice in a row, or it could not stop.
         #expect(AgentOverview.shutdownRequest(subagents: done, stopHookActive: true) == nil)
         // Not while one is working, asking, or only just started (idle, but no turn yet).
@@ -92,7 +92,7 @@ import Foundation
             #expect(AgentOverview.shutdownRequest(subagents: [done[0], other], stopHookActive: false) == nil)
         }
         #expect(AgentOverview.shutdownRequest(subagents: [], stopHookActive: false) == nil)
-        #expect(AgentOverview.shutdownRequest(subagents: [done[0]], stopHookActive: false)?.contains("Shut it down") == true)
+        #expect(AgentOverview.shutdownRequest(subagents: [done[0]], stopHookActive: false)?.contains("Shut it down if") == true)
     }
 
     @Test func theStopHookReadsItsFlagAndCanAskClaudeToCarryOn() throws {

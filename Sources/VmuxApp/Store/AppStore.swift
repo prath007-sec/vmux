@@ -124,9 +124,6 @@ final class AppStore {
     var closeFinishedSubagents: Bool = true
     var subagentWorkspaces: Bool = false
     /// How long a finished subagent's pane stays up so its last words can be read.
-    /// The lead is asked to shut its teammates down itself; this is only for when it does
-    /// not, so it is long enough not to get in ahead of a shutdown in progress.
-    @ObservationIgnored var subagentLingerSeconds: Double = 45
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }

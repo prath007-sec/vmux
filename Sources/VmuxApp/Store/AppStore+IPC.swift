@@ -490,6 +490,7 @@ extension AppStore {
                     "ref": .string("workspace:\(ws.shortNumber)"),
                     "name": .string(workspaceDisplayTitle(ws)),
                     "subtitle": .string(workspaceSubtitle(ws)),
+                    "message": workspaceMessage(ws).map { .string($0) } ?? .null,
                     "parent": ws.parentWorkspaceID.flatMap { id in workspaces.first { $0.id == id } }.map { .string("workspace:\($0.shortNumber)") } ?? .null,
                     "selected": .bool(ws.id == selectedWorkspace(in: windowID(of: ws.id))?.id),
                     "window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 1)"),
@@ -641,10 +642,12 @@ extension AppStore {
             // A pane closed by a command (an agent shutting a subagent down, most often) must
             // not move the user to that pane's workspace.
             let selectedBefore = selectedWorkspaceID
+            let typingIn = focusedSurface?.id
             closeSurface(sid, in: resolvedPaneID, workspaceID: resolvedWSID)
-            if let before = selectedBefore, before != resolvedWSID, selectedWorkspaceID != before,
-               workspaces.contains(where: { $0.id == before }) {
-                selectedWorkspaceID = before
+            if let before = selectedBefore, before != resolvedWSID, workspaces.contains(where: { $0.id == before }) {
+                if selectedWorkspaceID != before { selectedWorkspaceID = before }
+                // Closing moved the keyboard to a pane of the other workspace; give it back.
+                if let typingIn, surfaces[typingIn] != nil { focusNativeView(forSurfaceID: typingIn) }
             }
             return .success(id: request.id, data: .object([
                 "closed_surface_id": .string(sid.uuidString),
