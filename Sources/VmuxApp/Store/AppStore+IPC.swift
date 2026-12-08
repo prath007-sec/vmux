@@ -490,6 +490,7 @@ extension AppStore {
                     "ref": .string("workspace:\(ws.shortNumber)"),
                     "name": .string(workspaceDisplayTitle(ws)),
                     "subtitle": .string(workspaceSubtitle(ws)),
+                    "parent": ws.parentWorkspaceID.flatMap { id in workspaces.first { $0.id == id } }.map { .string("workspace:\($0.shortNumber)") } ?? .null,
                     "selected": .bool(ws.id == selectedWorkspace(in: windowID(of: ws.id))?.id),
                     "window": .string("window:\(windowLayout.number(of: windowID(of: ws.id)) ?? 1)"),
                     "done": .bool(ws.isMarkedDone),
@@ -637,7 +638,14 @@ extension AppStore {
                   let resolvedPaneID = findPaneID(forSurfaceID: sid, in: resolvedWSID) else {
                 return .failure(id: request.id, error: "Surface not found")
             }
+            // A pane closed by a command (an agent shutting a subagent down, most often) must
+            // not move the user to that pane's workspace.
+            let selectedBefore = selectedWorkspaceID
             closeSurface(sid, in: resolvedPaneID, workspaceID: resolvedWSID)
+            if let before = selectedBefore, before != resolvedWSID, selectedWorkspaceID != before,
+               workspaces.contains(where: { $0.id == before }) {
+                selectedWorkspaceID = before
+            }
             return .success(id: request.id, data: .object([
                 "closed_surface_id": .string(sid.uuidString),
                 "workspace_id": .string(resolvedWSID.uuidString)
@@ -653,6 +661,28 @@ extension AppStore {
                 splitParams["surface_id"] = lead.uuidString
             }
             let request = VmuxRequest(id: request.id, command: request.command, params: splitParams)
+            // With sub-workspaces on, an agent's subagents go in one nested under its workspace.
+            if subagentWorkspaces, request.params["type"] != "browser",
+               let lead = request.params["spawned_by"].flatMap(UUID.init(uuidString:)), surfaces[lead] != nil,
+               let leadWSID = findWorkspaceID(forSurfaceID: lead),
+               let leadWS = workspaces.first(where: { $0.id == leadWSID }) {
+                // An agent that itself lives in a sub-workspace keeps its helpers there.
+                let home = leadWS.parentWorkspaceID.flatMap { id in workspaces.first { $0.id == id } } ?? leadWS
+                let named = resolveWorkspace(from: request.params).map { resolveSurfaceID(from: request.params, in: $0) }
+                guard let surf = openSubagentPaneInSubWorkspace(
+                    leadWorkspace: home, beside: named, command: request.params["command"], cwd: request.params["cwd"]
+                ), let wsID = findWorkspaceID(forSurfaceID: surf.id) else {
+                    return .failure(id: request.id, error: "Failed to open a pane for the subagent")
+                }
+                if lead != surf.id { surf.subagentOf = lead }
+                return .success(id: request.id, data: .object([
+                    "workspace_id": .string(wsID.uuidString),
+                    "pane_id": .string((findPaneID(forSurfaceID: surf.id, in: wsID) ?? UUID()).uuidString),
+                    "surface_id": .string(surf.id.uuidString),
+                    "surface_ref": .string("surface:\(surf.shortNumber)"),
+                    "kind": .string(surf.kind.rawValue)
+                ]))
+            }
             guard let ws = resolveWorkspace(from: request.params) else {
                 return .failure(id: request.id, error: "Workspace not found")
             }
@@ -1274,7 +1304,10 @@ extension AppStore {
             guard let ws = resolveWorkspace(from: request.params, allowFallbackToSelected: !strict) else {
                 return .failure(id: request.id, error: "Window not found")
             }
-            let paneNums: [JSONValue] = ws.paneIDs.compactMap { pid in
+            // Panes in a sub-workspace count as the parent's: to the agent that opened them
+            // they are still its panes.
+            let nested = workspaces.filter { $0.parentWorkspaceID == ws.id }.flatMap(\.paneIDs)
+            let paneNums: [JSONValue] = (ws.paneIDs + nested).compactMap { pid in
                 guard let pg = paneGroups[pid], let surf = surfaces[pg.selectedSurfaceID] else { return nil }
                 return .string("%\(surf.shortNumber)")
             }

@@ -30,6 +30,9 @@ struct VmuxUserConfigFile: Codable, Equatable, Sendable {
     var autoCheckpoints: Bool?
     /// Whether panes an agent opened for its subagents close once the work is done (default on).
     var closeFinishedSubagents: Bool?
+    /// Whether an agent's subagents open in a sub-workspace under its workspace instead of
+    /// as split panes beside it (default off).
+    var subagentWorkspaces: Bool?
     /// Project files only. `setup` runs once in a new worktree workspace (install
     /// dependencies, say) and `run` after it (a dev server). `usePort` also sets PORT to the
     /// workspace's own port, which `VMUX_PORT` always holds.

@@ -122,6 +122,7 @@ final class AppStore {
     var socketAccessMode: String = "sameUser"
     var autoCheckpoints: Bool = true
     var closeFinishedSubagents: Bool = true
+    var subagentWorkspaces: Bool = false
     /// How long a finished subagent's pane stays up so its last words can be read.
     /// The lead is asked to shut its teammates down itself; this is only for when it does
     /// not, so it is long enough not to get in ahead of a shutdown in progress.
@@ -413,6 +414,8 @@ final class AppStore {
     }
 
     func closeWorkspace(_ id: UUID) {
+        // What is nested under it goes first: subagents do not outlive their agent's workspace.
+        for child in workspaces.filter({ $0.parentWorkspaceID == id }) { closeWorkspace(child.id) }
         guard let idx = workspaces.firstIndex(where: { $0.id == id }) else { return }
         let ws = workspaces[idx]
         sshTunnelManager.stopTunnels(for: id)
@@ -1035,6 +1038,8 @@ final class AppStore {
     }
 
     func makePersistedWorkspaceSnapshot(_ ws: WorkspaceModel) -> PersistedWorkspace? {
+        // A sub-workspace holds subagents, which cannot be brought back once gone.
+        guard ws.parentWorkspaceID == nil else { return nil }
         let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
             guard let pg = paneGroups[pid] else { return nil }
             let persistedSurfaces = pg.surfaceIDs.compactMap { sid in
@@ -1607,6 +1612,7 @@ final class AppStore {
         }
         autoCheckpoints = cfg.autoCheckpoints ?? true
         closeFinishedSubagents = cfg.closeFinishedSubagents ?? true
+        subagentWorkspaces = cfg.subagentWorkspaces ?? false
         socketAccessMode = cfg.socketAccess ?? VmuxSocketServer.AccessMode.sameUser.rawValue
         if let cmd = cfg.agentCommand, !cmd.isEmpty {
             agentCommand = cmd
@@ -1684,6 +1690,7 @@ final class AppStore {
             "fontSizeOffset": fontSizeOffset == 0 ? nil : Double(fontSizeOffset),
             "autoCheckpoints": autoCheckpoints ? nil : false,
             "closeFinishedSubagents": closeFinishedSubagents ? nil : false,
+            "subagentWorkspaces": subagentWorkspaces ? true : nil,
             "shortcuts": shortcutOverrides.isEmpty ? nil : shortcutOverrides
         ]
     }
@@ -2529,6 +2536,11 @@ final class AppStore {
 
     /// Sidebar: the folder and branch.
     func workspaceLocation(_ workspace: WorkspaceModel) -> String {
+        // A sub-workspace says who is in it.
+        if workspace.parentWorkspaceID != nil {
+            let names = workspace.paneIDs.compactMap { paneGroups[$0] }.compactMap { surfaces[$0.selectedSurfaceID]?.displayTitle }
+            if !names.isEmpty { return names.joined(separator: " · ") }
+        }
         guard let primary = primarySurface(for: workspace) else { return "~" }
         return primary.shortCWD + (primary.gitBranch.map { " · " + $0 + (primary.gitDirty ? "*" : "") } ?? "")
     }

@@ -112,6 +112,12 @@ struct SettingsSheetView: View {
                                 .toggleStyle(.switch)
                                 .help("Lets you roll the files back from Checkpoints… in the command palette. Kept inside the repository, out of your branches and stashes.")
 
+                            Toggle("Open Subagents in a Sub-Workspace Under the Agent's Workspace", isOn: $store.subagentWorkspaces)
+                                .font(.system(size: 12))
+                                .foregroundStyle(VmuxTheme.textPrimary)
+                                .toggleStyle(.switch)
+                                .help("Off: subagents open as split panes beside the agent. On: they open in a workspace nested under the agent's in the sidebar, which you can click to watch them.")
+
                             Toggle("Close Subagent Panes When Their Work Is Done", isOn: $store.closeFinishedSubagents)
                                 .font(.system(size: 12))
                                 .foregroundStyle(VmuxTheme.textPrimary)

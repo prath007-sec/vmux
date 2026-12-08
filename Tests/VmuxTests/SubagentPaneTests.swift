@@ -129,4 +129,16 @@ import Foundation
         let odd = ["a=b": Date(timeIntervalSince1970: 12.5)]
         #expect(TeammateReports.decode(TeammateReports.encode(odd)) == odd)
     }
+
+    @Test func aSubWorkspaceIsListedStraightUnderItsParent() {
+        // a, b(child of a), c
+        #expect(SubWorkspaces.insertionIndex(order: ["a", "c"], parents: [nil, nil], parent: "a") == 1)
+        #expect(SubWorkspaces.insertionIndex(order: ["a", "b", "c"], parents: [nil, "a", nil], parent: "a") == 2)
+        #expect(SubWorkspaces.insertionIndex(order: ["a", "c"], parents: [nil, nil], parent: "c") == 2)
+        // Another parent's child does not count as ours.
+        #expect(SubWorkspaces.insertionIndex(order: ["a", "c", "d"], parents: [nil, nil, "c"], parent: "a") == 1)
+        #expect(SubWorkspaces.insertionIndex(order: ["a"], parents: [nil], parent: "zz") == nil)
+        #expect(SubWorkspaces.insertionIndex(order: ["a", "b"], parents: [nil], parent: "a") == nil)
+        #expect(SubWorkspaces.splitsSideBySide(existingPanes: 1) && !SubWorkspaces.splitsSideBySide(existingPanes: 2))
+    }
 }

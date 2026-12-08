@@ -230,6 +230,8 @@ final class WorkspaceModel: Identifiable {
     /// 0...1 while a script reports progress (`vmux set-progress`), otherwise nil.
     var progress: Double? = nil
     var progressLabel: String? = nil
+    /// Set on a sub-workspace: the workspace it is nested under.
+    var parentWorkspaceID: UUID? = nil
     var root: SplitNode
     var focusedPaneID: UUID
     var zoomedPaneID: UUID?
