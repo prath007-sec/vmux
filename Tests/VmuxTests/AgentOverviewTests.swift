@@ -203,4 +203,11 @@ import VmuxProtocol
         #expect(AgentOverview.finishedSubagents(lead: .needsInput, subagents: [(a, .idle)]).isEmpty)
         #expect(AgentOverview.finishedSubagents(lead: .idle, subagents: []).isEmpty)
     }
+
+    @Test func aSidebarMessageIsShownWithoutMarkdownMarks() {
+        let raw = "Both are done:\n\n- `green` said **green**\n- `yellow` said **yellow**\n\n## Notes\nNo files were read."
+        #expect(AgentOverview.plainMessage(raw) == "Both are done:\n• green said green\n• yellow said yellow\nNotes\nNo files were read.")
+        #expect(AgentOverview.plainMessage("plain words") == "plain words")
+        #expect(AgentOverview.plainMessage("") == "")
+    }
 }

@@ -15,6 +15,8 @@ import Foundation
         #expect(args[3].contains("name") && !args[3].contains("\n"))
         // Finished teammates are to be shut down, unless the user keeps them.
         #expect(args[3].contains("shut it down"))
+        // Each teammate is to end with a summary, kept or not.
+        #expect(args[3].contains("short summary") && AgentWrapper.teamGuidance.contains("short summary"))
         let keeping = AgentWrapper.teamArguments(args: [], env: pane.merging([AgentWrapper.keepSubagentsEnvVar: "1"]) { $1 })
         #expect(keeping[3] == AgentWrapper.teamGuidance && !keeping[3].contains("shut it down"))
     }

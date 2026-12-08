@@ -166,7 +166,10 @@ public enum AgentWrapper {
     tool call per teammate, each with a distinct short `name` (and the `team_name` when there \
     is a team), all in a single message so they start together in their own panes. \
     Use plain in-process subagents only when the user asks for hidden or background \
-    subagents, or when there is a single quick lookup. Do not ask for confirmation first.
+    subagents, or when there is a single quick lookup. Do not ask for confirmation first. \
+    End every teammate's prompt by asking it to finish with a short summary of what it did \
+    and what it found or changed (one line is enough for a small task). When you report to \
+    the user, give each teammate's summary under its name.
     """
 
     /// Added unless the user keeps finished subagents open. Claude's own instructions tell

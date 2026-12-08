@@ -98,6 +98,21 @@ public enum AgentOverview {
         return subagents.map(\.id)
     }
 
+    /// An agent's message as plain words for a sidebar row: the marks it uses for emphasis,
+    /// code and lists are dropped, and blank lines closed up.
+    public static func plainMessage(_ message: String) -> String {
+        var lines: [String] = []
+        for raw in message.split(separator: "\n") {
+            var line = raw.trimmingCharacters(in: .whitespaces)
+            line = line.replacingOccurrences(of: "**", with: "").replacingOccurrences(of: "`", with: "")
+            while line.hasPrefix("#") { line.removeFirst() }
+            for bullet in ["- ", "* "] where line.hasPrefix(bullet) { line = "• " + line.dropFirst(2) }
+            line = line.trimmingCharacters(in: .whitespaces)
+            if !line.isEmpty { lines.append(line) }
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// The name an agent gives its terminal, ready to show on a tab: the spinner or status
     /// mark it puts in front is dropped, and so is anything too long. Nil when nothing is left.
     public static func title(fromTerminalTitle raw: String) -> String? {

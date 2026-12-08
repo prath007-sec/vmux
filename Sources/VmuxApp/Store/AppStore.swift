@@ -2506,8 +2506,8 @@ final class AppStore {
         // would go stale as soon as the lead says something newer.
         let panes = workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0] }
         let speaking = panes.filter { $0.agentState != nil && !($0.agentMessage ?? "").isEmpty }
-        if let asking = speaking.first(where: { $0.agentState == .needsInput }) { return asking.agentMessage }
-        if let lead = speaking.first(where: { $0.subagentOf == nil }) ?? speaking.first { return lead.agentMessage }
+        if let asking = speaking.first(where: { $0.agentState == .needsInput }) { return asking.agentMessage.map(AgentOverview.plainMessage) }
+        if let lead = speaking.first(where: { $0.subagentOf == nil }) ?? speaking.first { return lead.agentMessage.map(AgentOverview.plainMessage) }
         if let unread = notifications.first(where: { $0.workspaceID == workspace.id && !$0.isRead }) {
             return unread.body.isEmpty ? unread.title : unread.body
         }
