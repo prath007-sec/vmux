@@ -70,7 +70,13 @@ final class SurfaceModel: Identifiable {
     /// What the agent running in this pane is doing; nil when no agent has reported in.
     var agentState: AgentState? = nil
     /// Set on a pane an agent opened for a teammate: the pane of the agent that opened it.
-    var subagentOf: UUID? = nil
+    var subagentOf: UUID? = nil {
+        didSet { if subagentOf != nil, oldValue == nil { subagentSince = Date() } }
+    }
+    /// When the pane was opened for a subagent.
+    var subagentSince: Date? = nil
+    /// A subagent pane whose agent has ended at least one turn.
+    var subagentFinishedATurn: Bool = false
     /// Which agent is running in the pane, when one is recognised.
     var agentBrand: AgentBrand? = nil
     /// The agent's latest words to the user (its closing message, or what it is asking).

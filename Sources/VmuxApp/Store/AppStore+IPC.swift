@@ -66,6 +66,14 @@ extension AppStore {
             guard let event = AgentHookEvent(params: params) else {
                 return .failure(id: request.id, error: "Malformed agent event")
             }
+            if let reason = shutdownRequestForLead(event) {
+                // The lead is sent back to work, so it has not stopped: its status, the
+                // "finished" notification and the checkpoint wait for the real stop. Its
+                // answer is kept, since the stop that follows will have nothing to add.
+                if let message = event.message { surfaces[event.surfaceID]?.agentMessage = message }
+                recordEvent("agent.shutdown_requested", detail: reason, workspaceID: findWorkspaceID(forSurfaceID: event.surfaceID))
+                return .success(id: request.id, data: .object(["block_reason": .string(reason)]))
+            }
             guard applyAgentEvent(event) else {
                 return .failure(id: request.id, error: "Unknown surface")
             }

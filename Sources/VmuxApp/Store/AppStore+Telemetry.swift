@@ -198,6 +198,20 @@ extension AppStore {
         return true
     }
 
+    /// For a lead about to stop with finished teammates still running: what to tell it so
+    /// that it shuts them down first. Nil lets it stop.
+    func shutdownRequestForLead(_ event: AgentHookEvent) -> String? {
+        guard closeFinishedSubagents, event.kind == .stop,
+              let lead = surfaces[event.surfaceID], lead.subagentOf == nil else { return nil }
+        let subs = surfaces.values.filter { $0.subagentOf == lead.id }.map { sub -> AgentOverview.Subagent in
+            let name = sub.customTitle ?? "surface \(sub.shortNumber)"
+            // A message dated before the pane opened is from an earlier teammate of the same name.
+            let heard = event.teammateReports[name].map { $0 >= (sub.subagentSince ?? .distantPast).addingTimeInterval(-1) } ?? false
+            return AgentOverview.Subagent(name: name, state: sub.agentState, finishedATurn: sub.subagentFinishedATurn, reported: heard)
+        }
+        return AgentOverview.shutdownRequest(subagents: subs, stopHookActive: event.stopHookActive)
+    }
+
     /// Applies one agent hook: updates the pane's status, remembers the session so it can be
     /// resumed, and raises a notification when the agent wants the user.
     func applyAgentEvent(_ event: AgentHookEvent) -> Bool {
@@ -208,10 +222,16 @@ extension AppStore {
         let previous = surf.agentState
         surf.setAgentState(AgentState.after(event.kind))
         switch event.kind {
-        case .stop, .notification: if let message = event.message { surf.agentMessage = message }
+        case .stop:
+            // A stop that follows a hook's request ("shut your teammates down") says only
+            // that the chore is done; the answer the user wants is the one before it.
+            if let message = event.message, !(event.stopHookActive && surf.agentMessage != nil) { surf.agentMessage = message }
+            if surf.subagentOf != nil { surf.subagentFinishedATurn = true }
+        case .notification: if let message = event.message { surf.agentMessage = message }
         case .userPromptSubmit, .sessionStart, .sessionEnd: surf.agentMessage = nil
         default: break
         }
+        if surf.subagentOf != nil, AgentState.after(event.kind) == .working { surf.subagentFinishedATurn = false }
         if event.kind == .sessionEnd {
             surf.agentBrand = nil
         } else if surf.agentBrand == nil {

@@ -123,7 +123,9 @@ final class AppStore {
     var autoCheckpoints: Bool = true
     var closeFinishedSubagents: Bool = true
     /// How long a finished subagent's pane stays up so its last words can be read.
-    @ObservationIgnored var subagentLingerSeconds: Double = 8
+    /// The lead is asked to shut its teammates down itself; this is only for when it does
+    /// not, so it is long enough not to get in ahead of a shutdown in progress.
+    @ObservationIgnored var subagentLingerSeconds: Double = 45
     var autoResumeAgents: Bool = false
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
@@ -2609,7 +2611,7 @@ final class AppStore {
             extraEnvironment: WorkspacePorts.environment(
                 forWorkspace: workspaces.first(where: { $0.id == workspaceID })?.shortNumber ?? max(nextWorkspaceNum - 1, 1),
                 setPORT: VmuxConfigService.loadProjectConfig(in: surface.cwd)?.usePort == true
-            )
+            ).merging(closeFinishedSubagents ? [:] : [AgentWrapper.keepSubagentsEnvVar: "1"]) { $1 }
         ))
         if fontSizeOffset != 0 { controller.setFontSize(ghosttyConfig.fontSize + fontSizeOffset) }
         controller.onTitleChange = { [weak self] title in

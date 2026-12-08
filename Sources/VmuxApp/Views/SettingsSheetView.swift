@@ -116,7 +116,7 @@ struct SettingsSheetView: View {
                                 .font(.system(size: 12))
                                 .foregroundStyle(VmuxTheme.textPrimary)
                                 .toggleStyle(.switch)
-                                .help("A few seconds after the agent that opened them finishes its turn, provided none of them is still working or waiting on you.")
+                                .help("The agent is asked to shut each subagent down once it has reported back, which closes its pane. Applies to agents started after the change.")
 
                             HStack {
                                 Text("Run on Each Notification")

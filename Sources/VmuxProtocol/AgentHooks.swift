@@ -44,6 +44,11 @@ public struct AgentHookEvent: Equatable, Sendable {
     public let message: String?
     /// What kind of Notification this is, when the agent says (`permission_prompt`, `idle_prompt`…).
     public let notificationType: String?
+    /// On a Stop: Claude is already carrying on because a hook asked it to. It must not be
+    /// asked again, or it would never stop.
+    public let stopHookActive: Bool
+    /// On a Stop: when the agent last heard from each of its teammates, by name.
+    public let teammateReports: [String: Date]
 
     /// A Notification that only says the agent is sitting at its prompt. Claude sends one
     /// after a minute of quiet; nothing is being asked, so it must not count as needing input.
@@ -53,7 +58,10 @@ public struct AgentHookEvent: Equatable, Sendable {
         return (message ?? "").lowercased().contains("waiting for your input")
     }
 
-    public init(surfaceID: UUID, kind: Kind, provider: String = "claude", sessionID: String? = nil, message: String? = nil, notificationType: String? = nil) {
+    public init(surfaceID: UUID, kind: Kind, provider: String = "claude", sessionID: String? = nil, message: String? = nil, notificationType: String? = nil, stopHookActive: Bool = false,
+                teammateReports: [String: Date] = [:]) {
+        self.stopHookActive = stopHookActive
+        self.teammateReports = teammateReports
         self.notificationType = notificationType.flatMap { $0.isEmpty ? nil : $0 }
         self.surfaceID = surfaceID
         self.kind = kind
@@ -70,7 +78,8 @@ public struct AgentHookEvent: Equatable, Sendable {
         let message = params["message"].flatMap { $0.isEmpty ? nil : String($0.prefix(300)) }
         let provider = params["provider"].flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
         self.init(surfaceID: id, kind: kind, provider: provider, sessionID: params["session_id"], message: message,
-                  notificationType: params["notification_type"])
+                  notificationType: params["notification_type"], stopHookActive: params["stop_hook_active"] == "true",
+                  teammateReports: TeammateReports.decode(params["teammate_reports"] ?? ""))
     }
 
     /// The pane number a hook is really running in, when that differs from the pane its
@@ -87,6 +96,13 @@ public struct AgentHookEvent: Equatable, Sendable {
         return number
     }
 
+    /// What a Stop hook prints to make Claude carry on instead of stopping, with `reason`
+    /// given to it as the thing to do. (Claude Code hooks reference, "Stop decision control".)
+    public static func stopBlockOutput(reason: String) -> String {
+        let data = (try? JSONSerialization.data(withJSONObject: ["decision": "block", "reason": reason], options: [.sortedKeys])) ?? Data()
+        return String(decoding: data, as: UTF8.self)
+    }
+
     /// Builds the request params from the hook's own JSON payload (its stdin).
     public static func params(event: String, surfaceID: String, payload: Data) -> [String: String] {
         var params = ["surface_id": surfaceID, "event": event, "provider": "claude"]
@@ -96,6 +112,8 @@ public struct AgentHookEvent: Equatable, Sendable {
             // When a turn ends the agent's closing words come under another name.
             else if let last = obj["last_assistant_message"] as? String { params["message"] = last }
             if let type = obj["notification_type"] as? String { params["notification_type"] = type }
+            if obj["stop_hook_active"] as? Bool == true { params["stop_hook_active"] = "true" }
+            if event == Kind.stop.rawValue, let path = obj["transcript_path"] as? String { params["transcript_path"] = path }
         }
         return params
     }
@@ -151,6 +169,26 @@ public enum AgentWrapper {
     subagents, or when there is a single quick lookup. Do not ask for confirmation first.
     """
 
+    /// Added unless the user keeps finished subagents open. Claude's own instructions tell
+    /// it not to shut a teammate down unless asked, so a finished teammate otherwise stays
+    /// alive, in its pane and in the lead's list, for good.
+    public static let teamShutdownGuidance = """
+     The user wants finished teammates closed. As soon as a teammate has reported its result \
+    and you have nothing more for it, shut it down (stop its task, or send it a shutdown \
+    request and wait for it to approve), so that its pane closes and it leaves your teammate \
+    list. Do this before you give the user your final answer; no finished teammate may still \
+    be running when your turn ends. Keep a teammate only while it still has work to do, or \
+    when the user asks you to keep it.
+    """
+
+    /// Set in a pane's environment when the user has switched closing off.
+    public static let keepSubagentsEnvVar = "VMUX_KEEP_SUBAGENTS"
+
+    /// Everything Claude is told about teams in this pane.
+    public static func teamGuidance(env: [String: String]) -> String {
+        env[keepSubagentsEnvVar] == "1" ? teamGuidance : teamGuidance + teamShutdownGuidance
+    }
+
     /// Environment that makes Claude treat the pane as a tmux pane, so its teammates are
     /// opened through the `tmux` shim, which turns them into vmux splits.
     public static func teamEnvironment(env: [String: String], shimDirectory: String) -> [String: String] {
@@ -188,7 +226,7 @@ public enum AgentWrapper {
         var added: [String] = []
         if !has(["--teammate-mode"]) { added += ["--teammate-mode", "auto"] }
         if !has(["--system-prompt", "--system-prompt-file", "--append-system-prompt", "--append-system-prompt-file"]) {
-            added += ["--append-system-prompt", teamGuidance]
+            added += ["--append-system-prompt", teamGuidance(env: env)]
         }
         return added + args
     }

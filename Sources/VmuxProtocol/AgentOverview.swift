@@ -60,6 +60,35 @@ public enum AgentOverview {
         return plain.first?.id
     }
 
+    /// One of a lead's subagent panes, as far as closing it is concerned.
+    public struct Subagent: Equatable, Sendable {
+        public let name: String
+        public let state: AgentState?
+        /// It has ended at least one turn. A teammate that has only just been started is
+        /// idle too, but has done nothing yet.
+        public let finishedATurn: Bool
+        /// The lead has received a message from it since it was started. Until then its
+        /// result is still on the way, and shutting it down would lose it.
+        public let reported: Bool
+        public init(name: String, state: AgentState?, finishedATurn: Bool, reported: Bool) {
+            self.name = name; self.state = state; self.finishedATurn = finishedATurn; self.reported = reported
+        }
+    }
+
+    /// What to tell a lead that is about to stop while finished teammates are still running,
+    /// or nil to let it stop. Asked once per turn: never while it is already carrying on at
+    /// a hook's request, and only when every teammate has finished and been heard from: one
+    /// still working, or whose report is still on its way, will wake the lead again by itself.
+    public static func shutdownRequest(subagents: [Subagent], stopHookActive: Bool) -> String? {
+        guard !stopHookActive, !subagents.isEmpty,
+              subagents.allSatisfy({ $0.finishedATurn && $0.state == .idle && $0.reported }) else { return nil }
+        let names = subagents.map(\.name).sorted().joined(separator: ", ")
+        return "vmux: your teammate\(subagents.count == 1 ? "" : "s") (\(names)) \(subagents.count == 1 ? "has" : "have") finished "
+            + "and \(subagents.count == 1 ? "is" : "are") still running. Shut \(subagents.count == 1 ? "it" : "each of them") down now "
+            + "(stop its task, or send it a shutdown request) so that its pane closes and it leaves your teammate list. "
+            + "You have already given the user your answer: do not repeat it. When they are shut down, end with one short line at most."
+    }
+
     /// The subagent panes to close now that their lead has finished its turn: all of them,
     /// but only when the lead is at its prompt and none of them is still working or asking
     /// something. A pane whose agent has already gone (nil) counts as finished.
