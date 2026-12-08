@@ -59,4 +59,15 @@ import Foundation
         let preset = pane.merging(["TMUX": "t", "TMUX_PANE": "%9", "PATH": "/shims:/bin", "CLAUDE_CODE_EXPERIMENTAL_AGENT_TEAMS": "0", "CLAUDE_CODE_TMUX_TRUECOLOR": "0"]) { $1 }
         #expect(AgentWrapper.teamEnvironment(env: preset, shimDirectory: "/shims").isEmpty)
     }
+
+    @Test func aCommandForAClosedPaneNeverLandsOnAnotherPane() {
+        for command in ["kill-pane", "killp", "send-keys", "send", "respawn-pane", "select-pane", "capture-pane", "resize-pane"] {
+            #expect(!TmuxArguments.mayFallBackToFocused(subcommand: command, target: "%7"), "\(command)")
+        }
+        // Opening a pane beside a vanished one is harmless; so is a window or no target.
+        #expect(TmuxArguments.mayFallBackToFocused(subcommand: "split-window", target: "%7"))
+        #expect(TmuxArguments.mayFallBackToFocused(subcommand: "kill-pane", target: nil))
+        #expect(TmuxArguments.mayFallBackToFocused(subcommand: "list-panes", target: "@1"))
+        #expect(TmuxArguments.mayFallBackToFocused(subcommand: "has-session", target: "claude-swarm"))
+    }
 }

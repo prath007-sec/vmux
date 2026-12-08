@@ -701,12 +701,13 @@ struct VmuxCLI {
         let targetSocket = socketOverride ?? VmuxDefaults.clientSocketPath
         var params = defaultEnvParams()
 
-        // The shim keeps the older behaviour of acting on the focused pane when a tmux
-        // target no longer exists; agent tooling built on tmux expects that.
-        params[ExplicitReferenceCheck.lenientKey] = "true"
-
         let tmuxArgs = TmuxArguments.parse(rest, subcommand: sub)
         let parsed = (opts: tmuxArgs.options, bools: tmuxArgs.flags, pos: tmuxArgs.positionals)
+        // A window or session that no longer exists falls back to the focused pane, which
+        // agent tooling built on tmux expects. A named pane never does.
+        if TmuxArguments.mayFallBackToFocused(subcommand: sub, target: parsed.opts["-t"]) {
+            params[ExplicitReferenceCheck.lenientKey] = "true"
+        }
         var targetWasWindow = false
         if let target = parsed.opts["-t"], !target.isEmpty {
             if target.hasPrefix("%") {

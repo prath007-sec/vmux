@@ -636,6 +636,15 @@ extension AppStore {
             ]))
 
         case "split":
+            // An agent asking for a pane beside one that has since closed: open it beside
+            // the agent's own pane, not beside whatever happens to be in front.
+            var splitParams = request.params
+            if let lead = splitParams["spawned_by"].flatMap(UUID.init(uuidString:)), surfaces[lead] != nil,
+               let named = splitParams["surface"], !explicitSurfaceExists(named) {
+                for key in ["surface", "pane", "workspace"] { splitParams.removeValue(forKey: key) }
+                splitParams["surface_id"] = lead.uuidString
+            }
+            let request = VmuxRequest(id: request.id, command: request.command, params: splitParams)
             guard let ws = resolveWorkspace(from: request.params) else {
                 return .failure(id: request.id, error: "Workspace not found")
             }

@@ -24,6 +24,17 @@ public struct TmuxArguments: Equatable, Sendable {
         subcommand == "send-keys" || subcommand == "send"
     }
 
+    /// Whether a command whose target no longer exists may act on the focused pane instead.
+    ///
+    /// A command that names a pane (`-t %7`) means that pane and no other: if it has been
+    /// closed, closing or typing into whichever pane is in front would hit the wrong one
+    /// (in practice the agent that sent the command). Only opening a new pane beside a
+    /// vanished one is harmless, and agents do rely on that.
+    public static func mayFallBackToFocused(subcommand: String, target: String?) -> Bool {
+        guard let target, target.hasPrefix("%") else { return true }
+        return ["split-window", "splitw"].contains(subcommand)
+    }
+
     public static func parse(_ argv: [String], subcommand: String) -> TmuxArguments {
         var result = TmuxArguments()
         var i = 0
