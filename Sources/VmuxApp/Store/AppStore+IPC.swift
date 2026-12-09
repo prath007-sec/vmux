@@ -1256,6 +1256,11 @@ extension AppStore {
                 return .success(id: request.id, data: .object(["messages": .array(arr)]))
             }
 
+        case "clear_events":
+            let cleared = eventLog.count
+            clearEventLog()
+            return .success(id: request.id, data: .object(["cleared": .int(cleared)]))
+
         case "list_events":
             let limit = Int(request.params["limit"] ?? "40") ?? 40
             let arr: [JSONValue] = eventLog.prefix(limit).map { ev in

@@ -1792,6 +1792,11 @@ final class AppStore {
 
     // MARK: - Wave 3: Multi-Agent Subagents, Bus, Events, Fork & Hooks
 
+    /// Empties the event list shown in the inspector's Agents tab.
+    func clearEventLog() {
+        eventLog.removeAll()
+    }
+
     func recordEvent(_ kind: String, detail: String, workspaceID: UUID? = nil) {
         eventLog.insert(VmuxEventEntry(id: UUID(), kind: kind, detail: detail, workspaceID: workspaceID, timestamp: Date()), at: 0)
         if eventLog.count > 200 {
@@ -2303,6 +2308,7 @@ final class AppStore {
                 PaletteItem(id: "fork-ws-wt", title: "Fork Workspace (New Git Worktree)", subtitle: "Create an isolated git worktree branch & workspace", shortcut: nil, icon: "arrow.triangle.branch", action: { [weak self] in _ = self?.forkWorkspace(self?.selectedWorkspaceID, useGitWorktree: true) }),
                 PaletteItem(id: "settings-open", title: "Open vmux Settings…", subtitle: "Configure theme, agent CLI, browser & config", shortcut: "⌘,", icon: "gearshape", action: { [weak self] in self?.showSettingsSheet = true }),
                 PaletteItem(id: "reload-cfg", title: "Reload Configuration (vmux.json)", subtitle: "Reload ~/.config/vmux/vmux.json & Ghostty config", shortcut: "⌘⇧,", icon: "arrow.triangle.2.circlepath", action: { [weak self] in self?.reloadConfiguration() }),
+                PaletteItem(id: "clear-events", title: "Clear Events", subtitle: "Empty the event list in the Agents tab", shortcut: nil, icon: "trash", action: { [weak self] in self?.clearEventLog() }),
                 PaletteItem(id: "checkpoints", title: "Checkpoints…", subtitle: "Roll the project's files back to before an agent's turn", shortcut: nil, icon: "clock.arrow.circlepath", action: { [weak self] in self?.openCheckpoints() }),
                 PaletteItem(id: "checkpoint-now", title: "Save Checkpoint Now", subtitle: "Save a copy of the project's files as they are", shortcut: nil, icon: "camera", action: { [weak self] in self?.saveCheckpoint(at: self?.focusedSurface?.cwd ?? "", label: "saved by hand") }),
                 PaletteItem(id: "run-setup", title: "Run Project Setup", subtitle: "Run the setup and run commands from this project's vmux.json in a new tab", shortcut: nil, icon: "shippingbox", action: { [weak self] in if let ws = self?.selectedWorkspace { self?.runWorkspaceSetup(in: ws) } }),
