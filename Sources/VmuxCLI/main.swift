@@ -244,7 +244,9 @@ struct VmuxCLI {
             if flags["follow"] != nil || rest.contains("--follow") || rest.contains("-f") {
                 followEvents(names: flags["names"], afterSeq: flags["after-seq"] ?? flags["after_seq"])
             }
-            command = "list_events"
+            command = positionals.first == "clear" ? "clear_events" : "list_events"
+        case "clear-events":
+            command = "clear_events"
         case "capabilities":
             command = "capabilities"
         case "shortcuts":
@@ -623,6 +625,7 @@ struct VmuxCLI {
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events
+          vmux events clear                 Empty the event list (also the Clear button in the Agents tab)
           vmux browser wait --selector <css|@ref> | --gone <css> | --text <t> | --url-contains <s> | --load [--timeout ms]
           vmux browser text|html [target] | title | press <key> | select <target> <value>
           vmux browser check|uncheck|hover|scroll <target> | dialog accept|dismiss|status [--text t]

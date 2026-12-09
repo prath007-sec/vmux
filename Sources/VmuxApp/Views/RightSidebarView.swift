@@ -537,10 +537,18 @@ struct RightSidebarView: View {
                     }
 
                     if !store.eventLog.isEmpty {
-                        Text("EVENTS")
-                            .font(.system(size: 10, weight: .semibold))
-                            .foregroundStyle(VmuxTheme.textMuted)
-                            .padding(.top, 4)
+                        HStack {
+                            Text("EVENTS")
+                                .font(.system(size: 10, weight: .semibold))
+                                .foregroundStyle(VmuxTheme.textMuted)
+                            Spacer()
+                            Button("Clear") { store.clearEventLog() }
+                                .buttonStyle(.plain)
+                                .font(.system(size: 10, weight: .medium))
+                                .foregroundStyle(VmuxTheme.link)
+                                .help("Clear the event list (vmux events clear)")
+                        }
+                        .padding(.top, 4)
 
                         ForEach(store.eventLog.prefix(20)) { ev in
                             HStack(spacing: 6) {
