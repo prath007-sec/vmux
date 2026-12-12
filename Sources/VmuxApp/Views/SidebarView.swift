@@ -648,7 +648,7 @@ private struct SidebarWorkspaceRow: View {
                             ? Color.white.opacity(0.9)
                             : (attention ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.textSecondary)
                     )
-                    .lineLimit(4)
+                    .lineLimit(3)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -668,6 +668,21 @@ private struct SidebarWorkspaceRow: View {
                             .lineLimit(1)
                     }
                 }
+            }
+
+            // Which tabs the workspace holds, when there is more than one.
+            let tabTitles = store.workspaceTabTitles(workspace)
+            if tabTitles.count > 1 {
+                HStack(spacing: 5) {
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 9.5, weight: .medium))
+                    Text(verbatim: "\(tabTitles.count) tabs · " + tabTitles.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(isSelected ? Color.white.opacity(0.8) : VmuxTheme.textSecondary)
+                .help(tabTitles.joined(separator: "\n"))
             }
 
             HStack(spacing: 6) {
