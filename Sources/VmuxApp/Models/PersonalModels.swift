@@ -84,6 +84,8 @@ struct DraggedTabState: Equatable, Sendable {
     var targetPaneID: UUID?
     var targetZone: PaneDropZone?
     var targetWorkspaceID: UUID?
+    /// Over the empty part of the sidebar: dropping makes a new workspace for the tab.
+    var targetNewWorkspace: Bool = false
 }
 
 struct PersistedSurface: Codable, Equatable, Sendable {

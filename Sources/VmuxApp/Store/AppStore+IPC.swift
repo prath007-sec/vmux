@@ -727,6 +727,15 @@ extension AppStore {
                   let srcPaneID = findPaneID(forSurfaceID: sid, in: srcWSID) else {
                 return .failure(id: request.id, error: "Source surface not found")
             }
+            if (request.params["target_workspace"] ?? request.params["target-workspace"])?.lowercased() == "new" {
+                guard let made = moveSurfaceToNewWorkspace(surfaceID: sid, fromPaneID: srcPaneID, fromWorkspaceID: srcWSID) else {
+                    return .failure(id: request.id, error: "That tab is its workspace's only tab, so it has a workspace of its own already")
+                }
+                return .success(id: request.id, data: .object([
+                    "workspace_id": .string(made.id.uuidString), "workspace_ref": .string("workspace:\(made.shortNumber)"),
+                    "surface_id": .string(sid.uuidString)
+                ]))
+            }
             let targetWS: WorkspaceModel = {
                 if let tw = request.params["target_workspace"] ?? request.params["target-workspace"] ?? request.params["target_workspace_id"],
                    let resolved = resolveWorkspace(from: ["workspace": tw], allowFallbackToSelected: false) {
@@ -1255,6 +1264,19 @@ extension AppStore {
                 }
                 return .success(id: request.id, data: .object(["messages": .array(arr)]))
             }
+
+        case "merge_workspace":
+            guard let source = resolveWorkspace(from: request.params, allowFallbackToSelected: false) else {
+                return .failure(id: request.id, error: "Say which workspace to merge: vmux merge-workspace <workspace> --into <workspace>")
+            }
+            guard let intoRaw = request.params["into"],
+                  let target = resolveWorkspace(from: ["workspace": intoRaw], allowFallbackToSelected: false) else {
+                return .failure(id: request.id, error: "Say where to merge it: --into <workspace>")
+            }
+            let pane = request.params["pane"].flatMap { raw in target.paneIDs.first { paneGroups[$0].map { "pane:\($0.shortNumber)" } == raw } }
+            let moved = mergeWorkspace(source.id, into: target.id, pane: pane)
+            guard moved > 0 else { return .failure(id: request.id, error: "Nothing was merged (a workspace cannot be merged into itself)") }
+            return .success(id: request.id, data: .object(["moved_tabs": .int(moved), "workspace_ref": .string("workspace:\(target.shortNumber)")]))
 
         case "clear_events":
             let cleared = eventLog.count

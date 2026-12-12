@@ -247,6 +247,9 @@ struct VmuxCLI {
             command = positionals.first == "clear" ? "clear_events" : "list_events"
         case "clear-events":
             command = "clear_events"
+        case "merge-workspace":
+            command = "merge_workspace"
+            if params["workspace"] == nil, let first = positionals.first { params["workspace"] = first }
         case "capabilities":
             command = "capabilities"
         case "shortcuts":
@@ -625,6 +628,10 @@ struct VmuxCLI {
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events
+          vmux merge-workspace <workspace> --into <workspace> [--pane pane:N]
+                                            Move every tab of a workspace into another one
+          vmux dock --surface <surface:N> --target-workspace new
+                                            Give a tab a workspace of its own
           vmux events clear                 Empty the event list (also the Clear button in the Agents tab)
           vmux browser wait --selector <css|@ref> | --gone <css> | --text <t> | --url-contains <s> | --load [--timeout ms]
           vmux browser text|html [target] | title | press <key> | select <target> <value>
