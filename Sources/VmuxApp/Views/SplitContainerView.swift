@@ -217,7 +217,36 @@ struct PaneGroupView: View {
         }
     }
 
+    /// The tab bar, which also takes a workspace dragged from the sidebar: its tabs join
+    /// this pane.
     private var paneTabBar: some View {
+        paneTabBarContent
+            .overlay {
+                if store.workspaceMergeTargetPaneID == paneGroup.id {
+                    ZStack {
+                        Rectangle().fill(VmuxTheme.activeWorkspaceBlue.opacity(0.16))
+                        Rectangle().strokeBorder(VmuxTheme.activeWorkspaceBlue, lineWidth: 1.5)
+                        Text("Drop to add its tabs here")
+                            .font(.system(size: 11, weight: .semibold))
+                            .foregroundStyle(VmuxTheme.activeWorkspaceBlue)
+                    }
+                    .allowsHitTesting(false)
+                }
+            }
+            .dropDestination(for: String.self) { items, _ in
+                guard let dragged = items.first.flatMap(UUID.init(uuidString:)), dragged != workspace.id,
+                      store.workspaces.contains(where: { $0.id == dragged }) else { return false }
+                return store.mergeWorkspace(dragged, into: workspace.id, pane: paneGroup.id) > 0
+            } isTargeted: { targeted in
+                if targeted {
+                    store.workspaceMergeTargetPaneID = paneGroup.id
+                } else if store.workspaceMergeTargetPaneID == paneGroup.id {
+                    store.workspaceMergeTargetPaneID = nil
+                }
+            }
+    }
+
+    private var paneTabBarContent: some View {
         HStack(spacing: 0) {
             // Left: Horizontal Surface Tabs
             ScrollView(.horizontal, showsIndicators: false) {
@@ -422,6 +451,10 @@ private struct SurfaceTabChip: View {
             }
         }
         .contextMenu {
+            Button("Move Tab to New Workspace") {
+                store.moveSurfaceToNewWorkspace(surfaceID: surface.id, fromPaneID: paneGroup.id, fromWorkspaceID: workspace.id)
+            }
+            .disabled(store.tabCount(in: workspace.id) < 2)
             Button("Rename Tab (⌘R)") {
                 store.renamingSurfaceID = surface.id
                 store.renameSurfaceDraft = surface.displayTitle

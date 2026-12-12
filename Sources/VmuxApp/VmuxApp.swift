@@ -49,6 +49,7 @@ struct WindowRootView: View {
                 store.openWindowAction = { id in openWindow(id: "main", value: id) }
                 store.openMissingWindows()
                 store.startDockBadge()
+                store.startAutosave()
             }
     }
 }

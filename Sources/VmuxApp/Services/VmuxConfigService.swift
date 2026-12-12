@@ -152,7 +152,7 @@ enum VmuxConfigService {
         let starter = VmuxUserConfigFile(
             themePreset: isProject ? nil : VmuxThemePreset.charcoal.rawValue,
             agentCommand: isProject ? nil : "agy",
-            autoResumeAgents: isProject ? nil : false,
+            autoResumeAgents: nil,
             notifyMinSeconds: isProject ? nil : 10,
             defaultBrowserURL: isProject ? nil : "https://www.google.com",
             defaultSSHTransport: isProject ? nil : "ssh",

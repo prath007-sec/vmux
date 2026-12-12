@@ -270,6 +270,26 @@ struct SidebarView: View {
                             }
                         }
                     }
+
+                    // While a tab is being dragged: dropping it here gives it a workspace of its own.
+                    if let drag = store.activeTabDrag, store.windowID(of: drag.sourceWorkspaceID) == windowID,
+                       store.tabCount(in: drag.sourceWorkspaceID) > 1 {
+                        HStack(spacing: 6) {
+                            Image(systemName: "plus.rectangle.on.rectangle")
+                            Text("Drop here for a new workspace")
+                        }
+                        .font(.system(size: 11.5, weight: .medium))
+                        .foregroundStyle(drag.targetNewWorkspace ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.textMuted)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .background(
+                            RoundedRectangle(cornerRadius: 7)
+                                .strokeBorder(drag.targetNewWorkspace ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.divider,
+                                              style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+                                .background(RoundedRectangle(cornerRadius: 7).fill(drag.targetNewWorkspace ? VmuxTheme.activeWorkspaceBlue.opacity(0.12) : .clear))
+                        )
+                        .padding(.top, 6)
+                        .allowsHitTesting(false)
+                    }
                 }
                 .padding(.horizontal, 8)
                 .padding(.top, 4)
@@ -628,7 +648,7 @@ private struct SidebarWorkspaceRow: View {
                             ? Color.white.opacity(0.9)
                             : (attention ? VmuxTheme.activeWorkspaceBlue : VmuxTheme.textSecondary)
                     )
-                    .lineLimit(4)
+                    .lineLimit(3)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -648,6 +668,21 @@ private struct SidebarWorkspaceRow: View {
                             .lineLimit(1)
                     }
                 }
+            }
+
+            // Which tabs the workspace holds, when there is more than one.
+            let tabTitles = store.workspaceTabTitles(workspace)
+            if tabTitles.count > 1 {
+                HStack(spacing: 5) {
+                    Image(systemName: "rectangle.stack")
+                        .font(.system(size: 9.5, weight: .medium))
+                    Text(verbatim: "\(tabTitles.count) tabs · " + tabTitles.joined(separator: " · "))
+                        .font(.system(size: 11))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                .foregroundStyle(isSelected ? Color.white.opacity(0.8) : VmuxTheme.textSecondary)
+                .help(tabTitles.joined(separator: "\n"))
             }
 
             HStack(spacing: 6) {

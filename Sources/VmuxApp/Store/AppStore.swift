@@ -98,7 +98,10 @@ final class AppStore {
 
     var collapsedGroups: Set<String> = []
     var groupingWorkspaceID: UUID? = nil
+    /// The pane whose tab bar a dragged workspace is over.
+    var workspaceMergeTargetPaneID: UUID? = nil
     @ObservationIgnored var dockBadgeStarted = false
+    @ObservationIgnored var autosaveTimer: Timer? = nil
     /// What the Dock badge shows; 0 means no badge.
     @ObservationIgnored var dockBadgeCount = 0
     /// The toolbar or footer control under the pointer, for its hover highlight.
@@ -124,7 +127,7 @@ final class AppStore {
     var closeFinishedSubagents: Bool = true
     var subagentWorkspaces: Bool = false
     /// How long a finished subagent's pane stays up so its last words can be read.
-    var autoResumeAgents: Bool = false
+    var autoResumeAgents: Bool = true
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
     }
@@ -1039,8 +1042,10 @@ final class AppStore {
         guard ws.parentWorkspaceID == nil else { return nil }
         let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
             guard let pg = paneGroups[pid] else { return nil }
+            // A subagent's pane is left out: its agent belongs to a team that will not exist
+            // when the app next opens.
             let persistedSurfaces = pg.surfaceIDs.compactMap { sid in
-                surfaces[sid].map { makePersistedSurfaceSnapshot($0) }
+                surfaces[sid].flatMap { $0.subagentOf == nil ? makePersistedSurfaceSnapshot($0) : nil }
             }
             guard !persistedSurfaces.isEmpty else { return nil }
             return PersistedPaneGroup(
@@ -1285,11 +1290,26 @@ final class AppStore {
                ws.id != sourceWorkspaceID && (workspaceRowFramesInWindow[ws.id]?.contains(pointInWindow) == true)
            }) {
             drag.targetWorkspaceID = matchedWS.id
+            drag.targetNewWorkspace = false
             drag.targetPaneID = nil
             drag.targetZone = nil
             activeTabDrag = drag
             return
         }
+
+        // Anywhere else over the sidebar: the tab becomes a workspace of its own. Not when it
+        // is its workspace's only tab, which is a workspace of its own already.
+        if showSidebar, pointInWindow.x >= 0, pointInWindow.x <= sidebarWidth,
+           pointInWindow.y > VmuxTheme.titlebarHeight,
+           tabCount(in: sourceWorkspaceID) > 1 {
+            drag.targetWorkspaceID = nil
+            drag.targetNewWorkspace = true
+            drag.targetPaneID = nil
+            drag.targetZone = nil
+            activeTabDrag = drag
+            return
+        }
+        drag.targetNewWorkspace = false
 
         drag.targetWorkspaceID = nil
         drag.targetPaneID = nil
@@ -1327,6 +1347,11 @@ final class AppStore {
         endDragMonitor()
         guard let drag = activeTabDrag else { return }
         activeTabDrag = nil
+
+        if drag.targetNewWorkspace {
+            moveSurfaceToNewWorkspace(surfaceID: drag.surfaceID, fromPaneID: drag.sourcePaneID, fromWorkspaceID: drag.sourceWorkspaceID)
+            return
+        }
 
         if let targetWSID = drag.targetWorkspaceID {
             _ = moveSurfaceToWorkspace(
@@ -1518,6 +1543,82 @@ final class AppStore {
         )
     }
 
+    /// How many tabs a workspace has, over all its panes.
+    func tabCount(in workspaceID: UUID) -> Int {
+        workspaces.first { $0.id == workspaceID }?.paneIDs.reduce(0) { $0 + (paneGroups[$1]?.surfaceIDs.count ?? 0) } ?? 0
+    }
+
+    /// The titles of a workspace's tabs, pane by pane.
+    func workspaceTabTitles(_ workspace: WorkspaceModel) -> [String] {
+        workspace.paneIDs.flatMap { paneGroups[$0]?.surfaceIDs ?? [] }.compactMap { surfaces[$0]?.displayTitle }
+    }
+
+    /// Moves a tab into a new workspace of its own, listed after the one it came from.
+    @discardableResult
+    func moveSurfaceToNewWorkspace(surfaceID: UUID, fromPaneID: UUID, fromWorkspaceID: UUID) -> WorkspaceModel? {
+        guard surfaces[surfaceID] != nil, tabCount(in: fromWorkspaceID) > 1,
+              let sourceWS = workspaces.first(where: { $0.id == fromWorkspaceID }),
+              detachSurfaceFromSource(surfaceID: surfaceID, sourcePaneID: fromPaneID, sourceWS: sourceWS,
+                                      allowCollapseSinglePaneWorkspace: false) else { return nil }
+        let wsNum = nextWorkspaceNum; nextWorkspaceNum += 1
+        let paneNum = nextPaneNum; nextPaneNum += 1
+        let pane = PaneGroupModel(shortNumber: paneNum, initialSurfaceID: surfaceID)
+        paneGroups[pane.id] = pane
+        let ws = WorkspaceModel(id: UUID(), shortNumber: wsNum, initialPaneID: pane.id)
+        ws.groupName = sourceWS.groupName
+        let at = SubWorkspaces.insertionIndex(order: workspaces.map(\.id), parents: workspaces.map(\.parentWorkspaceID), parent: sourceWS.id) ?? workspaces.count
+        workspaces.insert(ws, at: at)
+        windowLayout.assign(ws.id, to: windowLayout.window(of: sourceWS.id))
+        updateSurfaceOwnership(surfaceID: surfaceID, paneID: pane.id, workspaceID: ws.id)
+        selectedWorkspaceID = ws.id
+        recordFocusHistory(workspaceID: ws.id, paneID: pane.id, surfaceID: surfaceID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in self?.focusNativeView(forSurfaceID: surfaceID) }
+        savePersistedState()
+        return ws
+    }
+
+    /// Puts every tab of workspace `sourceID` into a pane of workspace `targetID` (its
+    /// focused pane unless one is named), then removes the emptied workspace. Returns how
+    /// many tabs moved.
+    @discardableResult
+    func mergeWorkspace(_ sourceID: UUID, into targetID: UUID, pane targetPaneID: UUID? = nil) -> Int {
+        guard sourceID != targetID,
+              let source = workspaces.first(where: { $0.id == sourceID }),
+              let target = workspaces.first(where: { $0.id == targetID }),
+              let targetPG = paneGroups[targetPaneID ?? target.focusedPaneID],
+              target.paneIDs.contains(targetPG.id) else { return 0 }
+        let frontTab = paneGroups[source.focusedPaneID]?.selectedSurfaceID
+        var moved = 0
+        for pid in source.paneIDs {
+            guard let pg = paneGroups[pid] else { continue }
+            for sid in pg.surfaceIDs where surfaces[sid] != nil {
+                targetPG.surfaceIDs.append(sid)
+                updateSurfaceOwnership(surfaceID: sid, paneID: targetPG.id, workspaceID: target.id)
+                moved += 1
+            }
+            paneGroups.removeValue(forKey: pid)
+            paneFramesInWindow.removeValue(forKey: pid)
+        }
+        guard moved > 0 else { return 0 }
+        // What was nested under the old workspace now belongs to the new one.
+        for child in workspaces where child.parentWorkspaceID == source.id { child.parentWorkspaceID = target.id }
+        workspaceRowFramesInWindow.removeValue(forKey: source.id)
+        focusHistory.removeAll { $0.workspaceID == source.id }
+        focusHistoryIndex = min(focusHistoryIndex, focusHistory.count - 1)
+        windowLayout.removeWorkspace(source.id, order: workspaces.map(\.id))
+        workspaces.removeAll { $0.id == source.id }
+        if let frontTab, targetPG.surfaceIDs.contains(frontTab) { targetPG.selectedSurfaceID = frontTab }
+        target.focusedPaneID = targetPG.id
+        selectedWorkspaceID = target.id
+        recordFocusHistory(workspaceID: target.id, paneID: targetPG.id, surfaceID: targetPG.selectedSurfaceID)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+            if let id = self?.paneGroups[targetPG.id]?.selectedSurfaceID { self?.focusNativeView(forSurfaceID: id) }
+        }
+        recordEvent("workspace.merged", detail: "\(moved) tab\(moved == 1 ? "" : "s") into \(workspaceDisplayTitle(target))", workspaceID: target.id)
+        savePersistedState()
+        return moved
+    }
+
     private func detachSurfaceFromSource(
         surfaceID: UUID,
         sourcePaneID: UUID,
@@ -1678,7 +1779,7 @@ final class AppStore {
             // who never chose a theme.
             "themePreset": themePreset == .charcoal ? nil : themePreset.rawValue,
             "agentCommand": agentCommand,
-            "autoResumeAgents": autoResumeAgents,
+            "autoResumeAgents": autoResumeAgents ? nil : false,
             "notifyMinSeconds": notifyMinSeconds,
             "notificationCommand": notificationCommand.isEmpty ? nil : notificationCommand,
             "socketAccess": socketAccessMode == VmuxSocketServer.AccessMode.sameUser.rawValue ? nil : socketAccessMode,
