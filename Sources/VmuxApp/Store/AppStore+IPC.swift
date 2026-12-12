@@ -965,7 +965,8 @@ extension AppStore {
             ]))
 
         case "screenshot":
-            guard let window = NSApp.windows.first(where: { $0.isVisible }),
+            // The window the app is working in, not whichever visible window is listed first.
+            guard let window = windowRefs[activeWindowID] ?? NSApp.windows.first(where: { $0.isVisible }),
                   let targetView = window.contentView?.superview ?? window.contentView else {
                 return .failure(id: request.id, error: "No visible window")
             }
