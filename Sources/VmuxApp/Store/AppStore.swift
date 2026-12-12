@@ -101,6 +101,7 @@ final class AppStore {
     /// The pane whose tab bar a dragged workspace is over.
     var workspaceMergeTargetPaneID: UUID? = nil
     @ObservationIgnored var dockBadgeStarted = false
+    @ObservationIgnored var autosaveTimer: Timer? = nil
     /// What the Dock badge shows; 0 means no badge.
     @ObservationIgnored var dockBadgeCount = 0
     /// The toolbar or footer control under the pointer, for its hover highlight.
@@ -126,7 +127,7 @@ final class AppStore {
     var closeFinishedSubagents: Bool = true
     var subagentWorkspaces: Bool = false
     /// How long a finished subagent's pane stays up so its last words can be read.
-    var autoResumeAgents: Bool = false
+    var autoResumeAgents: Bool = true
     var notifyMinSeconds: Int = 10 {
         didSet { TerminalPaneController.notifyMinSeconds = notifyMinSeconds }
     }
@@ -1041,8 +1042,10 @@ final class AppStore {
         guard ws.parentWorkspaceID == nil else { return nil }
         let persistedPanes: [PersistedPaneGroup] = ws.paneIDs.compactMap { pid in
             guard let pg = paneGroups[pid] else { return nil }
+            // A subagent's pane is left out: its agent belongs to a team that will not exist
+            // when the app next opens.
             let persistedSurfaces = pg.surfaceIDs.compactMap { sid in
-                surfaces[sid].map { makePersistedSurfaceSnapshot($0) }
+                surfaces[sid].flatMap { $0.subagentOf == nil ? makePersistedSurfaceSnapshot($0) : nil }
             }
             guard !persistedSurfaces.isEmpty else { return nil }
             return PersistedPaneGroup(
@@ -1776,7 +1779,7 @@ final class AppStore {
             // who never chose a theme.
             "themePreset": themePreset == .charcoal ? nil : themePreset.rawValue,
             "agentCommand": agentCommand,
-            "autoResumeAgents": autoResumeAgents,
+            "autoResumeAgents": autoResumeAgents ? nil : false,
             "notifyMinSeconds": notifyMinSeconds,
             "notificationCommand": notificationCommand.isEmpty ? nil : notificationCommand,
             "socketAccess": socketAccessMode == VmuxSocketServer.AccessMode.sameUser.rawValue ? nil : socketAccessMode,

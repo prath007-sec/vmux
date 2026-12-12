@@ -70,6 +70,16 @@ extension AppStore {
         return items
     }
 
+    /// Saves every few seconds, so that if the Mac loses power or the app is killed, the
+    /// workspaces, tabs, their output and the agent sessions to resume are at most a few
+    /// seconds old. Unchanged files are not rewritten. Safe to call more than once.
+    func startAutosave(every seconds: TimeInterval = 5) {
+        guard autosaveTimer == nil else { return }
+        autosaveTimer = Timer.scheduledTimer(withTimeInterval: seconds, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.savePersistedState() }
+        }
+    }
+
     func savePersistedState() {
         // One builder for every save path, so fields cannot drift between them.
         var scrollbacks: [UUID: String] = [:]
@@ -233,8 +243,13 @@ extension AppStore {
             ws.todos = pws.todos ?? []
             ws.sshHost = pws.sshHost
             ws.sshTransport = pws.sshTransport
-            ws.root = pws.root
-            ws.focusedPaneID = pws.root.contains(paneID: pws.focusedPaneID) ? pws.focusedPaneID : firstPaneID
+            // Panes that had nothing left to bring back come out of the layout.
+            var root = pws.root
+            for pid in pws.root.allPaneIDs where !validPaneIDs.contains(pid) {
+                if let pruned = root.removing(targetPaneID: pid) { root = pruned }
+            }
+            ws.root = root
+            ws.focusedPaneID = root.contains(paneID: pws.focusedPaneID) ? pws.focusedPaneID : firstPaneID
             workspaces.append(ws)
         }
 
