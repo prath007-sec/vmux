@@ -49,6 +49,8 @@ public struct AgentHookEvent: Equatable, Sendable {
     public let stopHookActive: Bool
     /// On a Stop: when the agent last heard from each of its teammates, by name.
     public let teammateReports: [String: Date]
+    /// On a SessionStart: the options the session was started with, when vmux's wrapper knows.
+    public let launchArgs: [String]?
 
     /// A Notification that only says the agent is sitting at its prompt. Claude sends one
     /// after a minute of quiet; nothing is being asked, so it must not count as needing input.
@@ -59,7 +61,8 @@ public struct AgentHookEvent: Equatable, Sendable {
     }
 
     public init(surfaceID: UUID, kind: Kind, provider: String = "claude", sessionID: String? = nil, message: String? = nil, notificationType: String? = nil, stopHookActive: Bool = false,
-                teammateReports: [String: Date] = [:]) {
+                teammateReports: [String: Date] = [:], launchArgs: [String]? = nil) {
+        self.launchArgs = launchArgs
         self.stopHookActive = stopHookActive
         self.teammateReports = teammateReports
         self.notificationType = notificationType.flatMap { $0.isEmpty ? nil : $0 }
@@ -79,7 +82,8 @@ public struct AgentHookEvent: Equatable, Sendable {
         let provider = params["provider"].flatMap { $0.isEmpty ? nil : $0 } ?? "claude"
         self.init(surfaceID: id, kind: kind, provider: provider, sessionID: params["session_id"], message: message,
                   notificationType: params["notification_type"], stopHookActive: params["stop_hook_active"] == "true",
-                  teammateReports: TeammateReports.decode(params["teammate_reports"] ?? ""))
+                  teammateReports: TeammateReports.decode(params["teammate_reports"] ?? ""),
+                  launchArgs: params["launch_args"].flatMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String] })
     }
 
     /// The pane number a hook is really running in, when that differs from the pane its

@@ -77,6 +77,8 @@ final class SurfaceModel: Identifiable {
     var subagentSince: Date? = nil
     /// A subagent pane whose agent has ended at least one turn.
     var subagentFinishedATurn: Bool = false
+    /// The options the pane's agent session was started with, for resuming it.
+    var lastAgentLaunchArgs: [String]? = nil
     /// Which agent is running in the pane, when one is recognised.
     var agentBrand: AgentBrand? = nil
     /// The agent's latest words to the user (its closing message, or what it is asking).
