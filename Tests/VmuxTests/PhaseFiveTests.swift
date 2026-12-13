@@ -114,3 +114,26 @@ import Foundation
         #expect(old.workspaces.first?.panes.first?.surfaces.first?.agentActiveAtSave == nil)
     }
 }
+
+@Suite struct ResumeOptionsTests {
+    @Test func aResumedSessionKeepsItsOptionsButNotItsPrompt() {
+        let id = "0f8fad5b-d9cb-469f-a165-70867728950e"
+        let launch = ["--model", "haiku", "--permission-mode=plan", "fix the bug", "-p", "--continue",
+                      "--resume", "old", "--dangerously-skip-permissions", "--add-dir", "/tmp/my dir"]
+        #expect(AgentResume.resumeOptions(from: launch) == ["--model", "haiku", "--permission-mode=plan",
+                                                              "--dangerously-skip-permissions", "--add-dir", "/tmp/my dir"])
+        #expect(AgentResume.command(provider: "claude", sessionID: id, wasActive: true, autoResume: true, launchArgs: launch)
+                == "claude --model haiku --permission-mode=plan --dangerously-skip-permissions --add-dir '/tmp/my dir' --resume \(id)")
+        // Nothing known: as before.
+        #expect(AgentResume.command(provider: "claude", sessionID: id, wasActive: true, autoResume: true) == "claude --resume \(id)")
+        // Quotes cannot break out of the shell word.
+        #expect(AgentResume.shellQuoted("a'b; rm -rf ~") == "'a'\\''b; rm -rf ~'")
+    }
+
+    @Test func theSessionStartHookCarriesTheLaunchOptions() {
+        let event = AgentHookEvent(params: ["surface_id": UUID().uuidString, "event": "SessionStart",
+                                            "launch_args": #"["--model","haiku"]"#])
+        #expect(event?.launchArgs == ["--model", "haiku"])
+        #expect(AgentHookEvent(params: ["surface_id": UUID().uuidString, "event": "Stop"])?.launchArgs == nil)
+    }
+}

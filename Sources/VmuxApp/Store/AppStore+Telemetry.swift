@@ -240,6 +240,7 @@ extension AppStore {
         // A new session id, or the end of a turn, is worth keeping at once in case the app
         // does not get to quit normally.
         defer { if [.sessionStart, .stop, .sessionEnd].contains(event.kind) { savePersistedState() } }
+        if event.kind == .sessionStart, let args = event.launchArgs { surf.lastAgentLaunchArgs = args }
         if event.kind != .sessionEnd {
             surf.lastAgentProvider = event.provider
             if let session = event.sessionID {

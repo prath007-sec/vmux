@@ -199,11 +199,13 @@ extension AppStore {
                             provider: ps.lastAgentProvider,
                             sessionID: ps.lastAgentSessionID,
                             wasActive: ps.agentActiveAtSave,
-                            autoResume: autoResumeAgents
+                            autoResume: autoResumeAgents,
+                            launchArgs: ps.lastAgentLaunchArgs
                         )
                     )
                     surf.lastAgentProvider = ps.lastAgentProvider
                     surf.lastAgentSessionID = ps.lastAgentSessionID
+                    surf.lastAgentLaunchArgs = ps.lastAgentLaunchArgs
                     surf.autoResumeCommand = ps.autoResumeCommand
                     surf.browserProfile = ps.browserProfile
                     let surface = surf

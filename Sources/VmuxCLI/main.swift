@@ -455,6 +455,9 @@ struct VmuxCLI {
         let payload = isatty(STDIN_FILENO) == 0 ? FileHandle.standardInput.readDataToEndOfFile() : Data()
         var params = AgentHookEvent.params(event: event, surfaceID: surface, payload: payload)
         if let number = AgentHookEvent.paneNumberOverride(env: env) { params["surface_number"] = String(number) }
+        if event == AgentHookEvent.Kind.sessionStart.rawValue, let launch = env[AgentResume.launchArgsEnvVar] {
+            params["launch_args"] = launch
+        }
         // On a stop, say which teammates this agent has heard back from. The end of the
         // session log is enough: reports arrive after the teammates were started.
         if let path = params.removeValue(forKey: "transcript_path"), let handle = FileHandle(forReadingAtPath: path) {
@@ -494,6 +497,10 @@ struct VmuxCLI {
             for (key, value) in AgentWrapper.teamEnvironment(env: env, shimDirectory: shimDirectory) {
                 setenv(key, value, 1)
             }
+        }
+        // The hooks report these, so that a session resumed after a restart keeps its options.
+        if let data = try? JSONSerialization.data(withJSONObject: args), let json = String(data: data, encoding: .utf8) {
+            setenv(AgentResume.launchArgsEnvVar, json, 1)
         }
         let finalArgs = [real] + AgentWrapper.arguments(args: args, env: env, cliPath: cliPath)
         var cArgs: [UnsafeMutablePointer<CChar>?] = finalArgs.map { strdup($0) }
