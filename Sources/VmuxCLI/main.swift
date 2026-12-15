@@ -247,6 +247,12 @@ struct VmuxCLI {
             command = positionals.first == "clear" ? "clear_events" : "list_events"
         case "clear-events":
             command = "clear_events"
+        case "drop":
+            // Paths as given, made absolute from the folder the command runs in.
+            command = "drop_files"
+            let cwd = FileManager.default.currentDirectoryPath
+            params["paths"] = positionals.map { $0.hasPrefix("/") ? $0 : (cwd as NSString).appendingPathComponent($0) }
+                .map { ($0 as NSString).standardizingPath }.joined(separator: "\n")
         case "merge-workspace":
             command = "merge_workspace"
             if params["workspace"] == nil, let first = positionals.first { params["workspace"] = first }
@@ -635,6 +641,8 @@ struct VmuxCLI {
           vmux msg send --to <role> <body> [--deliver true]
           vmux msg inbox [--to <role>]
           vmux events
+          vmux drop <file>... [--surface <surface:N>]
+                                            Hand files to a pane as if dragged in (Claude attaches images)
           vmux merge-workspace <workspace> --into <workspace> [--pane pane:N]
                                             Move every tab of a workspace into another one
           vmux dock --surface <surface:N> --target-workspace new

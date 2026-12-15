@@ -26,6 +26,7 @@ final class FakeTerminalEngine: TerminalEngine {
     func respawn(cwd: String?, command: String, extraEnv: [String: String]) { sent.append("respawn:" + command) }
     func terminate() { onProcessExit?(0) }
     func sendText(_ text: String) { sent.append(text) }
+    func pasteText(_ text: String) { sendText(text) }
     func sendKey(_ key: String) { sent.append("key:" + key) }
     func readScreenText(maxLines: Int) -> String { lines.suffix(maxLines).joined(separator: "\n") }
     func latestNonEmptyLine() -> String { lines.last { !$0.isEmpty } ?? "" }
