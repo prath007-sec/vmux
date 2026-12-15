@@ -618,20 +618,28 @@ final class TerminalBackdropNSView: NSView {
     weak var hostedTerminalView: NSView?
     var isDismantled: Bool = false
     var onFilesDropped: (([URL]) -> Void)?
+    /// Text or a link dropped on the pane; pasted as it is.
+    var onTextDropped: ((String) -> Void)?
     var isDropHighlighted: Bool = false {
-        didSet { needsDisplay = true }
+        didSet {
+            // A layer border is drawn above the terminal, which covers most of this view.
+            wantsLayer = true
+            layer?.borderWidth = isDropHighlighted ? 2 : 0
+            layer?.borderColor = NSColor.fromHex("#3CA0FF").cgColor
+            layer?.cornerRadius = isDropHighlighted ? 4 : 0
+        }
     }
 
     override var isOpaque: Bool { true }
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
-        registerForDraggedTypes([.fileURL, .png, .tiff])
+        registerForDraggedTypes(TerminalDrop.acceptedTypes)
     }
 
     required init?(coder: NSCoder) {
         super.init(coder: coder)
-        registerForDraggedTypes([.fileURL, .png, .tiff])
+        registerForDraggedTypes(TerminalDrop.acceptedTypes)
     }
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
@@ -639,7 +647,13 @@ final class TerminalBackdropNSView: NSView {
         return .copy
     }
 
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
+
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        isDropHighlighted = false
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
         isDropHighlighted = false
     }
 
@@ -650,22 +664,16 @@ final class TerminalBackdropNSView: NSView {
     override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
         isDropHighlighted = false
         let pb = sender.draggingPasteboard
-        if let urls = pb.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
-           !urls.isEmpty {
+        switch TerminalDrop.read(pb) {
+        case .files(let urls):
             onFilesDropped?(urls)
             return true
+        case .text(let text):
+            onTextDropped?(text)
+            return true
+        case nil:
+            return TerminalDrop.receivePromises(pb) { [weak self] urls in self?.onFilesDropped?(urls) }
         }
-        if let imgData = pb.data(forType: .png) ?? pb.data(forType: .tiff) {
-            let shortID = String(UUID().uuidString.prefix(8)).lowercased()
-            let tmpURL = URL(fileURLWithPath: "/tmp/vmux-drop-\(shortID).png")
-            if let rep = NSBitmapImageRep(data: imgData),
-               let png = rep.representation(using: .png, properties: [:]) {
-                try? png.write(to: tmpURL)
-                onFilesDropped?([tmpURL])
-                return true
-            }
-        }
-        return false
     }
 
     override func layout() {
@@ -719,6 +727,9 @@ struct TerminalHostView: NSViewRepresentable {
         container.onFilesDropped = { [weak controller] urls in
             controller?.onFilesDropped?(urls)
         }
+        container.onTextDropped = { [weak controller] text in
+            controller?.pasteText(text)
+        }
         if controller.paneID == expectedPaneID {
             attachTerminal(tv, to: container)
         }
@@ -733,6 +744,9 @@ struct TerminalHostView: NSViewRepresentable {
         nsView.layer?.backgroundColor = bg.cgColor
         nsView.onFilesDropped = { [weak controller] urls in
             controller?.onFilesDropped?(urls)
+        }
+        nsView.onTextDropped = { [weak controller] text in
+            controller?.pasteText(text)
         }
         if tv.superview !== nsView && (nsView.window != nil || tv.window == nil) {
             attachTerminal(tv, to: nsView)

@@ -97,6 +97,8 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
     var onProcessExit: ((Int32?) -> Void)?
     var onFocusRequest: (() -> Void)?
     var onFilesDropped: (([URL]) -> Void)?
+    /// Whether the program in the pane wants pastes bracketed.
+    private var pasteTracker = BracketedPasteTracker()
 
     private var process: LocalProcess!
     private var currentCWD: String
@@ -129,6 +131,7 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
         self.currentCWD = initialCWD
         self.fontFamilyName = ghosttyConfig.fontFamily
         self.terminalView = VmuxTerminalView(frame: NSRect(x: 0, y: 0, width: 900, height: 600))
+        terminalView.acceptDrops()
         super.init()
 
         self.process = LocalProcess(delegate: self)
@@ -401,6 +404,11 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
         process.send(data: bytes[...])
     }
 
+    func pasteText(_ text: String) {
+        let bytes = TerminalPaste.pasted(text, bracketedMode: pasteTracker.isOn)
+        process.send(data: bytes[...])
+    }
+
     func sendKey(_ key: String) {
         let seq: [UInt8]
         switch key.lowercased() {
@@ -605,6 +613,7 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
         outputBuffer.append(slice: slice)
         let bytes = Array(slice)
         Task { @MainActor [weak self] in
+            self?.pasteTracker.feed(bytes)
             self?.terminalView.feed(byteArray: bytes[...])
         }
     }
@@ -688,6 +697,25 @@ final class TerminalPaneController: NSObject, TerminalEngine, TerminalViewDelega
 
 final class VmuxTerminalView: TerminalView {
     var onMouseFocus: (() -> Void)?
+
+    /// Drops land on the terminal's text, which covers the pane: they are handed to the
+    /// pane behind it, which knows what to do with them.
+    private var dropTarget: TerminalBackdropNSView? { superview as? TerminalBackdropNSView }
+
+    func acceptDrops() { registerForDraggedTypes(TerminalDrop.acceptedTypes) }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        dropTarget?.draggingEntered(sender) ?? []
+    }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        dropTarget?.draggingUpdated(sender) ?? []
+    }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { dropTarget?.draggingExited(sender) }
+    override func draggingEnded(_ sender: any NSDraggingInfo) { dropTarget?.draggingEnded(sender) }
+    override func prepareForDragOperation(_ sender: any NSDraggingInfo) -> Bool { dropTarget != nil }
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        dropTarget?.performDragOperation(sender) ?? false
+    }
 
     override var isOpaque: Bool { false }
 

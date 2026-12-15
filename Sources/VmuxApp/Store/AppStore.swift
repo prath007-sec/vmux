@@ -2287,8 +2287,10 @@ final class AppStore {
             return
         }
 
-        let escaped = urls.map { SSHWorkspaceService.shellEscape($0.path) }.joined(separator: " ") + " "
-        controller.sendText(escaped)
+        // Pasted rather than typed, so a program such as Claude Code sees a pasted path and
+        // attaches the image or file.
+        controller.pasteText(TerminalPaste.dropped(paths: urls.map(\.path)))
+        recordEvent("drop", detail: urls.count == 1 ? urls[0].lastPathComponent : "\(urls.count) files", workspaceID: wsID)
     }
 
     @discardableResult

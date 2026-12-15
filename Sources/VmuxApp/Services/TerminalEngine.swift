@@ -33,6 +33,8 @@ protocol TerminalEngine: AnyObject {
     func terminate()
 
     func sendText(_ text: String)
+    /// Sends `text` as a paste: wrapped as a bracketed paste when the program asked for it.
+    func pasteText(_ text: String)
     func sendKey(_ key: String)
     func readScreenText(maxLines: Int) -> String
     func latestNonEmptyLine() -> String

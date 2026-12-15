@@ -1,5 +1,6 @@
 import Testing
 import Foundation
+import AppKit
 @testable import VmuxProtocol
 @testable import VmuxApp
 
@@ -135,5 +136,52 @@ import Foundation
                                             "launch_args": #"["--model","haiku"]"#])
         #expect(event?.launchArgs == ["--model", "haiku"])
         #expect(AgentHookEvent(params: ["surface_id": UUID().uuidString, "event": "Stop"])?.launchArgs == nil)
+    }
+}
+
+@Suite struct DropTests {
+    @Test func droppedPathsAreQuotedAndPasted() {
+        #expect(TerminalPaste.dropped(paths: ["/tmp/a.png"]) == "/tmp/a.png ")
+        #expect(TerminalPaste.dropped(paths: ["/tmp/my shot.png", "/tmp/it's.txt"]) == "'/tmp/my shot.png' '/tmp/it'\\''s.txt' ")
+        #expect(TerminalPaste.pasted("x", bracketedMode: false) == Array("x".utf8))
+        #expect(TerminalPaste.pasted("x", bracketedMode: true) == Array("\u{1B}[200~x\u{1B}[201~".utf8))
+    }
+
+    @MainActor @Test func aDropIsReadAsFilesAnImageALinkOrText() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("vmux-drop-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        func board() -> NSPasteboard { let pb = NSPasteboard(name: .init("vmux-test-\(UUID().uuidString)")); pb.clearContents(); return pb }
+
+        let file = folder.appendingPathComponent("notes.txt")
+        try "hi".write(to: file, atomically: true, encoding: .utf8)
+        let files = board(); files.writeObjects([file as NSURL])
+        #expect(TerminalDrop.read(files, imageFolder: folder) == .files([file]))
+
+        // An image with no file behind it is saved as a PNG and dropped as that file.
+        let image = NSImage(size: NSSize(width: 4, height: 4)); image.lockFocus(); NSColor.red.setFill(); NSRect(x: 0, y: 0, width: 4, height: 4).fill(); image.unlockFocus()
+        let pic = board(); pic.setData(image.tiffRepresentation, forType: .tiff)
+        guard case .files(let saved)? = TerminalDrop.read(pic, imageFolder: folder, now: Date(timeIntervalSince1970: 1)) else {
+            Issue.record("image not read"); return
+        }
+        #expect(saved.first?.lastPathComponent == "dropped-image-1000.png")
+        #expect(NSBitmapImageRep(data: try Data(contentsOf: saved[0])) != nil)
+
+        let link = board(); link.writeObjects([URL(string: "https://example.com/a")! as NSURL])
+        #expect(TerminalDrop.read(link, imageFolder: folder) == .text("https://example.com/a "))
+
+        let text = board(); text.setString("some words", forType: .string)
+        #expect(TerminalDrop.read(text, imageFolder: folder) == .text("some words"))
+
+        #expect(TerminalDrop.read(board(), imageFolder: folder) == nil)
+    }
+
+    @Test func bracketedPasteIsFollowedFromTheOutput() {
+        var t = BracketedPasteTracker()
+        #expect(!t.isOn)
+        t.feed(Array("prompt \u{1B}[?2004h".utf8)); #expect(t.isOn)
+        t.feed(Array("output \u{1B}[?20".utf8)); t.feed(Array("04l more".utf8)); #expect(!t.isOn)   // split across chunks
+        t.feed(Array("\u{1B}[?2004l\u{1B}[?2004h".utf8)); #expect(t.isOn)   // the later one wins
+        t.feed(Array("plain text".utf8)); #expect(t.isOn)
     }
 }

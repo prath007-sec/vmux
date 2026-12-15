@@ -1266,6 +1266,18 @@ extension AppStore {
                 return .success(id: request.id, data: .object(["messages": .array(arr)]))
             }
 
+        case "drop_files":
+            guard let ws = resolveWorkspace(from: request.params) else {
+                return .failure(id: request.id, error: "Workspace not found")
+            }
+            let sid = resolveSurfaceID(from: request.params, in: ws)
+            let paths = (request.params["paths"] ?? "").split(separator: "\n").map(String.init)
+                .filter { FileManager.default.fileExists(atPath: $0) }
+            guard !paths.isEmpty else { return .failure(id: request.id, error: "No such file") }
+            guard terminalControllers[sid] != nil else { return .failure(id: request.id, error: "That tab is not a terminal") }
+            handleDroppedFiles(paths.map { URL(fileURLWithPath: $0) }, onSurfaceID: sid)
+            return .success(id: request.id, data: .object(["dropped": .int(paths.count), "surface_ref": .string("surface:\(surfaces[sid]?.shortNumber ?? 0)")]))
+
         case "merge_workspace":
             guard let source = resolveWorkspace(from: request.params, allowFallbackToSelected: false) else {
                 return .failure(id: request.id, error: "Say which workspace to merge: vmux merge-workspace <workspace> --into <workspace>")

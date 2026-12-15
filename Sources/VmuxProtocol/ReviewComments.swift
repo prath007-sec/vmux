@@ -116,7 +116,54 @@ public enum ReviewComments {
 }
 
 /// How text is delivered to a program reading a terminal.
+/// Follows whether the program in a terminal has asked for bracketed paste (it writes
+/// `ESC [ ? 2004 h` to turn it on and `ESC [ ? 2004 l` to turn it off), reading its output as
+/// it arrives, which may split a sequence across chunks.
+public struct BracketedPasteTracker: Sendable {
+    public private(set) var isOn = false
+    private var tail: [UInt8] = []
+    static let on = Array("\u{1B}[?2004h".utf8)
+    static let off = Array("\u{1B}[?2004l".utf8)
+
+    public init() {}
+
+    public mutating func feed<C: Collection>(_ bytes: C) where C.Element == UInt8 {
+        let data = tail + Array(bytes)
+        // The last of the two in this chunk wins.
+        var lastOn = -1, lastOff = -1
+        if data.count >= Self.on.count {
+            for i in 0...(data.count - Self.on.count) where data[i] == 0x1B {
+                if data[i..<(i + Self.on.count)].elementsEqual(Self.on) { lastOn = i }
+                else if data[i..<(i + Self.off.count)].elementsEqual(Self.off) { lastOff = i }
+            }
+        }
+        if lastOn >= 0 || lastOff >= 0 { isOn = lastOn > lastOff }
+        tail = Array(data.suffix(Self.on.count - 1))
+    }
+}
+
 public enum TerminalPaste {
+    /// What a drop of files types: each path quoted for the shell, separated by spaces, with
+    /// a space after the last so the next word does not run into it. Terminal programs such
+    /// as Claude Code recognise a pasted path to an image and attach the image.
+    public static func dropped(paths: [String]) -> String {
+        paths.map(shellQuoted).joined(separator: " ") + " "
+    }
+
+    /// `path` quoted for a POSIX shell when it needs to be.
+    public static func shellQuoted(_ path: String) -> String {
+        let plain = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_./:,@%+=~"))
+        if !path.isEmpty, path.unicodeScalars.allSatisfy({ plain.contains($0) }) { return path }
+        return "'" + path.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
+
+    /// Text as it is sent for a paste. When the program has asked for bracketed paste it is
+    /// wrapped, so the program knows it was pasted and not typed.
+    public static func pasted(_ text: String, bracketedMode: Bool) -> [UInt8] {
+        guard bracketedMode else { return Array(text.utf8) }
+        return Array("\u{1B}[200~".utf8) + Array(text.utf8) + Array("\u{1B}[201~".utf8)
+    }
+
     /// Text of more than one line is wrapped as a bracketed paste, so a full-screen program
     /// takes it as one block instead of submitting at the first newline.
     public static func bytes(for text: String) -> [UInt8] {
