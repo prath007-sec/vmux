@@ -50,6 +50,7 @@ struct WindowRootView: View {
                 store.openMissingWindows()
                 store.startDockBadge()
                 store.startAutosave()
+                TerminalDrop.log = { [weak store] text in store?.recordEvent("drop", detail: text) }
             }
     }
 }

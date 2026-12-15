@@ -10,6 +10,23 @@ enum TerminalDrop {
         case text(String)
     }
 
+    /// Reports each step of a drag over a pane to the event log (set by the app).
+    @MainActor static var log: ((String) -> Void)?
+
+    /// The operation to offer: one the dragging app allows, so the drop is not refused.
+    static func operation(for sender: any NSDraggingInfo) -> NSDragOperation {
+        let allowed = sender.draggingSourceOperationMask
+        for op: NSDragOperation in [.copy, .generic, .link, .move] where allowed.contains(op) { return op }
+        return .copy
+    }
+
+    /// A short description of what a drag carries, for the event log.
+    static func describe(_ pasteboard: NSPasteboard) -> String {
+        let types = (pasteboard.types ?? []).map(\.rawValue)
+            .map { $0.replacingOccurrences(of: "public.", with: "").replacingOccurrences(of: "com.apple.", with: "") }
+        return types.prefix(6).joined(separator: ", ") + (types.count > 6 ? ", …" : "")
+    }
+
     /// Image formats accepted as raw data, for drags that carry an image but no file.
     static let imageTypes: [NSPasteboard.PasteboardType] = [
         .png, .tiff, NSPasteboard.PasteboardType(UTType.jpeg.identifier),
