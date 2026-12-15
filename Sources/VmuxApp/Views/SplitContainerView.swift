@@ -644,10 +644,11 @@ final class TerminalBackdropNSView: NSView {
 
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         isDropHighlighted = true
-        return .copy
+        TerminalDrop.log?("over a pane: \(TerminalDrop.describe(sender.draggingPasteboard))")
+        return TerminalDrop.operation(for: sender)
     }
 
-    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { .copy }
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { TerminalDrop.operation(for: sender) }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
         isDropHighlighted = false
@@ -666,13 +667,20 @@ final class TerminalBackdropNSView: NSView {
         let pb = sender.draggingPasteboard
         switch TerminalDrop.read(pb) {
         case .files(let urls):
+            TerminalDrop.log?("dropped \(urls.count) file\(urls.count == 1 ? "" : "s")")
             onFilesDropped?(urls)
             return true
         case .text(let text):
+            TerminalDrop.log?("dropped text (\(text.count) characters)")
             onTextDropped?(text)
             return true
         case nil:
-            return TerminalDrop.receivePromises(pb) { [weak self] urls in self?.onFilesDropped?(urls) }
+            let promised = TerminalDrop.receivePromises(pb) { [weak self] urls in
+                TerminalDrop.log?("received \(urls.count) promised file\(urls.count == 1 ? "" : "s")")
+                self?.onFilesDropped?(urls)
+            }
+            TerminalDrop.log?(promised ? "waiting for promised files" : "nothing usable in: \(TerminalDrop.describe(pb))")
+            return promised
         }
     }
 

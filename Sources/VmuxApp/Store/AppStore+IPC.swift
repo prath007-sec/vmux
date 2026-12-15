@@ -1266,6 +1266,36 @@ extension AppStore {
                 return .success(id: request.id, data: .object(["messages": .array(arr)]))
             }
 
+        case "drop_diagnostics":
+            // Which view a drag over the middle of each terminal would meet, and which views
+            // along the way take drops.
+            guard let window = windowRefs[activeWindowID], let content = window.contentView else {
+                return .failure(id: request.id, error: "No window")
+            }
+            var lines: [JSONValue] = []
+            for controller in terminalControllers.values where controller.hostView.window === window {
+                let view = controller.hostView
+                let centre = view.convert(NSPoint(x: view.bounds.midX, y: view.bounds.midY), to: nil)
+                let hit = content.superview?.hitTest(content.superview!.convert(centre, from: nil)) ?? content.hitTest(content.convert(centre, from: nil))
+                var chain: [String] = []
+                var v: NSView? = hit
+                while let current = v {
+                    let types = current.registeredDraggedTypes.count
+                    chain.append("\(type(of: current))\(types > 0 ? "[drops:\(types)]" : "")\(current === view ? "<terminal>" : "")")
+                    v = current.superview
+                }
+                lines.append(.string(chain.joined(separator: " > ")))
+            }
+            var registered: [JSONValue] = []
+            func walk(_ v: NSView) {
+                if !v.registeredDraggedTypes.isEmpty {
+                    registered.append(.string("\(type(of: v)) \(Int(v.frame.width))x\(Int(v.frame.height)): \(v.registeredDraggedTypes.prefix(4).map(\.rawValue).joined(separator: ","))"))
+                }
+                v.subviews.forEach(walk)
+            }
+            walk(content.superview ?? content)
+            return .success(id: request.id, data: .object(["hit_chains": .array(lines), "registered": .array(registered)]))
+
         case "drop_files":
             guard let ws = resolveWorkspace(from: request.params) else {
                 return .failure(id: request.id, error: "Workspace not found")
